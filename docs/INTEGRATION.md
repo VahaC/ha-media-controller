@@ -37,21 +37,24 @@ replaces the other.
 
 ## Prerequisites
 
-1. A current Home Assistant installation.
+1. Home Assistant 2026.11 or newer, which includes the Marketplace. On an older
+   version, see [Home Assistant 2026.10 or older](#home-assistant-202610-or-older).
 2. The official Music Assistant integration with at least one exposed
    `media_player` entity.
-3. HACS for custom-integration installation.
+3. A GitHub account. The Marketplace needs one to add a repository that is not in
+   its catalog, and to keep it up to date.
 
 ## Install
 
-Until this repository is included in the default HACS catalog:
+This repository is not in the Marketplace catalog, so it is added from a link:
 
-1. Open HACS → Integrations → Custom repositories.
-2. Add
-   `https://github.com/VahaC/ha-media-controller`
-   as an **Integration** repository.
-3. Install **Media Controller** and restart Home Assistant.
-4. Open Settings → Devices & services → Add integration.
+1. Open **Settings → Marketplace** and select **Add from link**.
+2. Enter `https://github.com/VahaC/ha-media-controller` and select **Add**. If
+   GitHub is not connected yet, the Marketplace asks for that first.
+3. Open **Media Controller** in the list and select **Install**. Restart Home
+   Assistant if it asks for it.
+4. Open **Settings → Devices & services → Add integration**, unless the setup
+   page has already opened by itself.
 5. Select **Media Controller**.
 6. Select the required Music Assistant player. That is the whole form: a media
    player source is the player and nothing else.
@@ -61,6 +64,15 @@ Panels are added afterwards, and normally add themselves.
 A source has nothing else to configure. Its *Configure* asks the same one
 question, so that a source can be moved to another player without being
 deleted.
+
+### Home Assistant 2026.10 or older
+
+The Marketplace is HACS, built into Home Assistant since 2026.11. An older
+version still uses HACS itself: add the same address there as a custom
+**Integration** repository. After the upgrade to 2026.11, Home Assistant moves
+the repository and the installed integration to the Marketplace by itself.
+
+### What a source creates
 
 The integration creates, for a source:
 
@@ -553,20 +565,16 @@ supported. This icon reads on both themes, so they are not shipped.
   priority over the brands CDN, so the mark appears on the Integrations page,
   in the config flow dialog, and on the device page with no further setup.
 - **Older Home Assistant versions** ignore the folder and fall back to the CDN.
-- **The HACS store listing** still reads the CDN
-  (`https://brands.home-assistant.io/_/media_controller/icon.png`) and does not
-  yet fall back to the local proxy; `hacs/integration#5171` and
-  `hacs/integration#5223` are open. To get the icon in the HACS panel as well,
-  submit the same four files to the legacy `custom_integrations/media_controller/`
-  folder of <https://github.com/home-assistant/brands>. That folder is marked
-  legacy but is still accepted, and the file names and pixel sizes are identical,
-  so `custom_components/media_controller/brand/` can be copied into it unchanged.
+- **The Marketplace** serves the same local files once the integration is
+  installed. Before that it looks in the Marketplace catalog and in
+  <https://github.com/home-assistant/brands>, and this integration is in
+  neither, so a new user sees a placeholder until they press Install.
 
 ### Reaching an already-installed instance
 
-1. Release the integration. HACS offers an update only when `version` in
-   `manifest.json` changes; `0.7.2` carries this icon.
-2. The user updates through HACS and restarts Home Assistant.
+1. Release the integration. The Marketplace offers an update only when `version`
+   in `manifest.json` changes; `0.7.2` carries this icon.
+2. The user updates under **Settings → Updates** and restarts Home Assistant.
 3. Brand images are cached on disk and served stale-while-revalidate, so a
    browser hard refresh (Ctrl+Shift+R) may be needed before the new mark
    appears.
@@ -583,10 +591,11 @@ icon.
 
 ## Updating
 
-Update the integration through HACS. When the `version` field in
+Update the integration under **Settings → Updates**, then restart Home
+Assistant. When the `version` field in
 [manifest.json](../custom_components/media_controller/manifest.json) changes,
-HACS offers the update; the clients are unaffected until their own release is
-adopted.
+the Marketplace offers the update; the clients are unaffected until their own
+release is adopted.
 
 ### Updating a paired ESP32 panel
 

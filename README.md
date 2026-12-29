@@ -21,7 +21,7 @@ For the build story, photos, and setup walkthrough, see the write-up:
 
 | Component | Path | What it is |
 | --- | --- | --- |
-| Media Controller integration | [custom_components/media_controller/](custom_components/media_controller) | HACS custom integration. Queue and playlist sensors, the room registry, and every entity a panel owns. Required by every client. |
+| Media Controller integration | [custom_components/media_controller/](custom_components/media_controller) | Custom integration, installed from the Home Assistant Marketplace. Queue and playlist sensors, the room registry, and every entity a panel owns. Required by every client. |
 | ESP32-S3 panel | [firmware/media-controller-paired.yaml](firmware/media-controller-paired.yaml) | ESPHome package for the 480x480 ST7701S + GT911 board sold as `ESP32-S3-4848S040`. Three LVGL screen styles, paired from Home Assistant with a six-digit code. No entity IDs and no token in the build; room controls, the home layout and the colours are chosen in the Home Assistant UI and changed without reflashing. |
 | ESP32-S3 web installer | [https://vahac.github.io/ha-media-controller/](https://vahac.github.io/ha-media-controller/) | The paired firmware as one finished image for every board, installed from a browser over USB. No ESPHome, no YAML, no `secrets.yaml`. Wi-Fi is typed into the same page and never leaves the machine. |
 | T560 panel | [clients/t560/](clients/t560) | Native GTK3 application for a Samsung Galaxy Tab E SM-T560 (ARMv7) running postmarketOS and Openbox. No browser, no WebKit. Two interface skins, chosen from Home Assistant. |
@@ -54,9 +54,12 @@ paired panel. See
 
 ## Quick start
 
-1. Install the **Media Controller** integration through HACS by adding
-   `https://github.com/VahaC/ha-media-controller` as a custom **Integration**
-   repository, then point it at a Music Assistant player. That creates a
+1. Install the **Media Controller** integration from the Home Assistant
+   Marketplace: open **Settings → Marketplace**, select **Add from link**, enter
+   `https://github.com/VahaC/ha-media-controller`, then open the repository and
+   select **Install**. Home Assistant asks you to connect a GitHub account the
+   first time you add a repository this way.
+   Then point the integration at a Music Assistant player. That creates a
    **media player source** — the thing every client plays from, and the reason
    this step comes first. Home Assistant lists it under *Services*, because it
    is a binding rather than hardware.
@@ -79,7 +82,7 @@ paired panel. See
 ## Repository layout
 
 ```text
-custom_components/media_controller/   Home Assistant integration (HACS)
+custom_components/media_controller/   Home Assistant integration
 firmware/media-controller-ui.yaml     ESPHome interface: display, LVGL, theme
 firmware/media-controller-paired.yaml Transport: REST, config from Home Assistant
 firmware/media-controller-factory.yaml The same firmware as one shipped image, with nothing personal in it
@@ -97,9 +100,9 @@ tests/                                Integration transformation tests
 
 `custom_components/media_controller/`, every path under `firmware/`, and
 `components/` are frozen. Device configurations in the
-field name a firmware file and `firmware/assets/` by raw URL, HACS downloads
-the integration from its path, and a paired device pulls the external component
-from `components/` as an ESPHome Git source. `media-controller-ui.yaml` is
+field name a firmware file and `firmware/assets/` by raw URL, the Marketplace
+installs the integration from its path, and a paired device pulls the external
+component from `components/` as an ESPHome Git source. `media-controller-ui.yaml` is
 frozen for a subtler reason: devices reach it through a relative `!include`
 from a file they do name, so renaming it breaks devices that never mention it.
 Moving any of them breaks installations that already exist. See
@@ -129,8 +132,8 @@ here are written by hand. See
 [.github/workflows/installer.yml](.github/workflows/installer.yml).
 
 `version` in `custom_components/media_controller/manifest.json` is bumped only
-when the integration itself changes; it drives the HACS update prompt and must
-not move for a client-only change.
+when the integration itself changes; it drives the Marketplace update prompt and
+must not move for a client-only change.
 
 A change to [docs/CONTRACT.md](docs/CONTRACT.md) requires a coordinated release
 of the integration and every affected client.
