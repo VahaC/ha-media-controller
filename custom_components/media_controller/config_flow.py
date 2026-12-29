@@ -17,6 +17,14 @@ data, the shared runtime records and the panel's stored `controller_entry_id`
 would be a migration that buys nothing; the user-facing strings carry the
 name, and they are the ones that were confusing.
 
+No form asks for a panel ID. A panel that announces itself over mDNS carries
+one in its record, and a panel that cannot announce itself sends one every
+three seconds anyway, in the poll it has to make before it can hold a token —
+provision.py turns that poll into a discovered device. Both roads arrive at
+the same place with the identifier already known, which is the only honest
+arrangement: an ESP32 panel never shows its MAC on screen, so anybody typing
+one would have been guessing.
+
 A panel is paired first and configured afterwards. The tablet is the one part
 of the setup that can fail on its own — it may be off, on another network, or
 showing a code from an older attempt — so the flow settles that before asking
@@ -27,6 +35,7 @@ with the code it is showing.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 import logging
 import time
 from typing import Any
@@ -44,29 +53,32 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er, selector
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
+from .bootstrap import normalise_url
 from .const import (
     CONF_CONTROLLER_ENTRY_ID,
+    CONF_ENTITIES,
     CONF_PAIRING_CODE,
     CONF_REFRESH_TOKEN_ID,
+    CONF_RETIRED_RIDS,
     CONF_USER_ID,
     DATA_PROVISIONING,
     CONF_ENTRY_TYPE,
+    CONF_HA_URL,
     CONF_HOST,
     CONF_NAME,
     CONF_PANEL_ID,
+    CONF_PANEL_PORT,
     CONF_PLAYER_ENTITY,
     CONF_PROFILE,
-    CONF_SLOTS,
     DOMAIN,
     ENTRY_TYPE_CONTROLLER,
     ENTRY_TYPE_PANEL,
     ENTRY_VERSION,
+    INSTALLER_URL,
     ZEROCONF_PROP_NAME,
     ZEROCONF_PROP_PANEL_ID,
     ZEROCONF_PROP_PROFILE,
     panel_unique_id,
-    slot_entity_key,
-    slot_label_key,
 )
 from .entries import controller_entries, is_panel_entry
 from .music_assistant import MUSIC_ASSISTANT_DOMAIN
@@ -78,18 +90,28 @@ from .pairing import (
     PairingStore,
     is_valid_code,
 )
+from .panel_provision import (
+    async_internal_url,
+    async_panel_accepts_push,
+    async_verify_code,
+)
 from .profiles import (
-    CONTROLLER_PROFILE,
     PANEL_PROFILES,
     ClientProfile,
     panel_profile,
+    profile_from_panel_id,
 )
-from .slots import (
-    SlotConfig,
-    slots_from_input,
-    stored_slots,
-    suggested_slot_values,
+from .registry import (
+    GROUPS,
+    RETIRED_GROUP_DOMAINS,
+    RegistryEntry,
+    RegistryGroup,
+    group_by_slug,
+    group_selection,
+    replace_group,
+    stored_retired_rids,
 )
+from .slots import seed_registry_ids, stored_entries
 from .tokens import async_create_panel_token, async_revoke_panel_token
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,20 +129,80 @@ def _pairings(hass: Any) -> PairingStore:
     )
 
 
-def _pairing_schema() -> vol.Schema:
-    """Ask for the code the panel is showing on its own screen."""
+def _ha_url_schema(suggested: str) -> vol.Schema:
+    """Ask where Home Assistant is, for a panel that has to be told."""
     return vol.Schema(
         {
-            vol.Required(CONF_PAIRING_CODE): selector.TextSelector(),
+            vol.Required(CONF_HA_URL, default=suggested): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
+            ),
         }
     )
+
+
+def _profile_selector() -> selector.SelectSelector:
+    """List the kinds of panel there are, by what each one can draw."""
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=[
+                selector.SelectOptionDict(
+                    value=profile.slug,
+                    label=(
+                        f"{profile.name} "
+                        f"(up to {profile.entity_limit} room entities)"
+                    ),
+                )
+                for profile in PANEL_PROFILES
+            ],
+            mode=selector.SelectSelectorMode.LIST,
+        )
+    )
+
+
+def _unnamed_panel(panel_id: str) -> str:
+    """Name a panel that has not said what it is called.
+
+    Only a panel that arrived by polling gets here; one that announced itself
+    carried a name. Four characters are enough to tell two of them apart and
+    short enough to read, and they are the end of a MAC address, which is
+    what is printed on the back of most boards.
+
+    The kind of panel is deliberately not part of this. It is a guess until
+    the pairing form comes back, and a suggested name that changed under
+    somebody correcting that guess would be worse than a plain one.
+    """
+    return f"Panel {panel_id[-4:]}".strip()
+
+
+def _pairing_schema(profile: ClientProfile | None = None) -> vol.Schema:
+    """Ask for the code the panel is showing on its own screen.
+
+    A panel discovered over mDNS said what it is and what it is called. A
+    panel that only polled for a token said neither, so those two questions
+    are asked here, on the form that was going to be shown anyway, rather
+    than on a page of their own before it.
+    """
+    fields: dict[Any, Any] = {
+        vol.Required(CONF_PAIRING_CODE): selector.TextSelector(),
+    }
+    if profile is not None:
+        fields[vol.Required(CONF_PROFILE, default=profile.slug)] = (
+            _profile_selector()
+        )
+        fields[vol.Optional(CONF_NAME)] = selector.TextSelector()
+    return vol.Schema(fields)
+
+
+# Failures that are not about the six digits, so putting them on that field
+# would be telling somebody to retype a code that was fine.
+_PAIRING_BASE_ERRORS = frozenset({"token_failed", "panel_refused"})
 
 
 def _pairing_errors(error: str | None) -> dict[str, str]:
     """Place a pairing failure on the field the person can act on."""
     if error is None:
         return {}
-    if error == "token_failed":
+    if error in _PAIRING_BASE_ERRORS:
         return {"base": error}
     return {CONF_PAIRING_CODE: error}
 
@@ -137,23 +219,190 @@ def _text_property(properties: dict[str, Any], key: str) -> str:
     return str(value or "").strip()
 
 
-def _slot_fields(profile: ClientProfile) -> dict[Any, Any]:
-    """Build one entity selector and one label field per slot.
+# The order the registry form lists its groups in. Payload order lives in
+# registry.GROUPS, because that is the client's; this is the reading order of
+# one page of settings, and a group this list forgets is simply shown last.
+FORM_GROUP_ORDER: tuple[str, ...] = (
+    "weather",
+    "sensors",
+    "lights",
+    "switches",
+    "fans",
+    "climate",
+    "covers",
+)
 
-    Every slot of the profile is shown, so the form states the device's real
-    limit; an empty slot simply hides that tile.
+
+def _form_groups() -> tuple[RegistryGroup, ...]:
+    """Return every group, in the order the form reads best in."""
+    listed = [
+        group
+        for slug in FORM_GROUP_ORDER
+        if (group := group_by_slug(slug)) is not None
+    ]
+    named = {group.slug for group in listed}
+    return tuple(listed) + tuple(
+        group for group in GROUPS if group.slug not in named
+    )
+
+
+class RegistryFlowMixin:
+    """Editing a panel's entity registry, shared by both of its flows.
+
+    The whole registry is **one form**. Every group is a multi-entity picker
+    of its own domain, so adding a light and a thermostat is one visit and one
+    Submit; nothing here opens a dialog on top of a dialog.
+
+    `rid` is the identity of an element rather than of the entity behind it,
+    so deselecting an entity **deletes** its element and retires its rid; that
+    is why `_retired` travels with the registry and is stored beside it. A
+    tile is labelled by the entity's own Home Assistant name, and nothing here
+    asks for a second one.
+
+    A flow with more to ask than the registry adds its own fields through
+    `_registry_extra_fields`, rather than putting them behind a menu.
     """
-    fields: dict[Any, Any] = {}
-    for spec in profile.slots:
-        fields[vol.Optional(slot_entity_key(spec.index))] = (
-            selector.EntitySelector(
-                selector.EntitySelectorConfig(domain=list(spec.domains))
+
+    hass: Any
+    _profile: ClientProfile
+    _registry: list[RegistryEntry]
+    _retired: list[str]
+
+    async def _async_registry_done(
+        self,
+        user_input: Mapping[str, Any],
+    ) -> ConfigFlowResult:
+        """Store the edited registry; the owning flow decides where."""
+        raise NotImplementedError
+
+    # -------------------------------------------------------------- the form
+
+    async def async_step_entities(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Show every group at once, and apply what comes back."""
+        if user_input is None:
+            return self._async_registry_form()
+        if (error := self._async_apply_registry(user_input)) is not None:
+            return self._async_registry_form(user_input, {"base": error})
+        return await self._async_registry_done(user_input)
+
+    @callback
+    def _async_registry_form(
+        self,
+        user_input: Mapping[str, Any] | None = None,
+        errors: dict[str, str] | None = None,
+    ) -> ConfigFlowResult:
+        """Render the one page: the flow's own fields, then every group."""
+        fields: dict[Any, Any] = dict(self._registry_extra_fields())
+        for group in _form_groups():
+            fields[vol.Optional(group.slug)] = selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain=group.domain, multiple=True
+                )
             )
+
+        suggested: dict[str, Any] = {
+            **self._registry_extra_suggested(),
+            **{
+                group.slug: group_selection(self._registry, group.domain)
+                for group in _form_groups()
+            },
+        }
+        return self.async_show_form(
+            step_id=self._registry_step_id(),
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(fields), dict(user_input or suggested)
+            ),
+            errors=errors or {},
+            description_placeholders=self._registry_placeholders(),
         )
-        fields[vol.Optional(slot_label_key(spec.index))] = (
-            selector.TextSelector()
-        )
-    return fields
+
+    @callback
+    def _async_apply_registry(
+        self,
+        user_input: Mapping[str, Any],
+    ) -> str | None:
+        """Rewrite every group from one submission.
+
+        A group the form did not send back is an emptied one: Home Assistant
+        drops an optional field that has no value, and clearing the picker is
+        the only way to empty a group. Nothing is kept until every group has
+        been rewritten, so the limit is checked against the whole registry.
+        """
+        registry = [
+            entry
+            for entry in self._registry
+            if entry.domain not in RETIRED_GROUP_DOMAINS
+        ]
+        retired = list(self._retired) + [
+            entry.rid
+            for entry in self._registry
+            if entry.domain in RETIRED_GROUP_DOMAINS
+        ]
+        for group in GROUPS:
+            registry, newly_retired = replace_group(
+                registry,
+                group.domain,
+                user_input.get(group.slug) or (),
+                retired=retired,
+            )
+            retired.extend(newly_retired)
+
+        if len(registry) > self._profile.entity_limit:
+            return "too_many_entities"
+
+        self._registry = registry
+        self._retired = retired
+        return None
+
+    # ------------------------------------------------- what a flow may change
+
+    @callback
+    def _registry_step_id(self) -> str:
+        """Return the step ID the form is rendered and translated under."""
+        return "entities"
+
+    @callback
+    def _registry_extra_fields(self) -> dict[Any, Any]:
+        """Return the fields the owning flow puts above the groups."""
+        return {}
+
+    @callback
+    def _registry_extra_suggested(self) -> dict[str, Any]:
+        """Return the current values of those fields."""
+        return {}
+
+    @callback
+    def _registry_extra_placeholders(self) -> dict[str, str]:
+        """Return anything the owning flow's description needs."""
+        return {}
+
+    @callback
+    def _registry_placeholders(self) -> dict[str, str]:
+        """Describe the registry to the step's description."""
+        return {
+            "profile": self._profile.name,
+            "entity_limit": str(self._profile.entity_limit),
+            "remaining": str(
+                max(self._profile.entity_limit - len(self._registry), 0)
+            ),
+            **self._registry_extra_placeholders(),
+        }
+
+    @callback
+    def _stored_registry(self) -> list[dict[str, Any]]:
+        """Return the registry in its on-disk shape, ready to store.
+
+        The entity-registry row of every target is recorded here rather than
+        at load: a rename that happens in between is followed by that row, and
+        at load there would be nothing left to look it up by.
+        """
+        return [
+            entry.as_stored()
+            for entry in seed_registry_ids(self.hass, self._registry)
+        ]
 
 
 def _player_schema() -> vol.Schema:
@@ -223,26 +472,16 @@ def _entry_player_entity(entry: ConfigEntry) -> str | None:
     )
 
 
-def _controller_slots(entry: ConfigEntry) -> list[SlotConfig]:
-    """Return the ESP32 slots of a controller entry."""
-    if CONF_SLOTS in entry.options:
-        return stored_slots(entry.options, CONF_SLOTS)
-    return stored_slots(entry.data, CONF_SLOTS)
-
-
-def _stored_controller(
-    player_entity: str,
-    slots: list[SlotConfig],
-) -> dict[str, Any]:
-    """Build the stored shape of a controller configuration."""
+def _stored_controller(player_entity: str) -> dict[str, Any]:
+    """Build the stored shape of a source configuration."""
     return {
         CONF_ENTRY_TYPE: ENTRY_TYPE_CONTROLLER,
         CONF_PLAYER_ENTITY: player_entity,
-        CONF_SLOTS: [slot.as_stored() for slot in slots],
     }
 
 
 class MediaControllerConfigFlow(
+    RegistryFlowMixin,
     config_entries.ConfigFlow,
     domain=DOMAIN,
 ):
@@ -254,7 +493,23 @@ class MediaControllerConfigFlow(
     _panel_id: str = ""
     _panel_name: str = ""
     _panel_host: str = ""
+    # Non-zero when the panel serves a provisioning endpoint, which is what
+    # decides the direction of pairing: Home Assistant pushes to a panel that
+    # can be reached and waits to be polled by one that cannot.
+    _panel_port: int = 0
+    # Set once the panel itself has confirmed the code over that endpoint.
+    _panel_confirmed: bool = False
+    # False for a panel that arrived by polling rather than by announcing
+    # itself: its record said nothing about what kind of device it is, so the
+    # pairing form carries that question too.
+    _profile_known: bool = True
+    # Only when Home Assistant could not work out its own address.
+    _ha_url: str = ""
     _controller_entry_id: str = ""
+
+    # A panel is created with an empty registry and fills it in the editor.
+    _registry: list[RegistryEntry] = []
+    _retired: list[str] = []
 
     # The pairing being negotiated, and its result.
     _pair_task: asyncio.Task[str | None] | None = None
@@ -274,14 +529,44 @@ class MediaControllerConfigFlow(
         directly, and the panel is added afterwards — normally by announcing
         itself, without anybody opening this flow at all.
 
-        Panels normally arrive through discovery; the manual path exists for a
-        panel that cannot announce itself.
+        There is no entry here for adding a panel. Every panel arrives as a
+        discovered device — by announcing itself over mDNS, or by polling for
+        a token, which provision.py offers the same way — and a form that
+        added one by hand could only do it by asking somebody to type an
+        identifier no panel displays. What belongs here instead is the step
+        before that: where a panel that does not exist yet comes from.
         """
         if not controller_entries(self.hass):
             return await self.async_step_controller()
         return self.async_show_menu(
             step_id="user",
-            menu_options=["controller", "panel"],
+            menu_options=["controller", "install_firmware"],
+        )
+
+    async def async_step_install_firmware(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Say where a panel that does not exist yet comes from.
+
+        A device has to be installed before it can be discovered, and this is
+        where somebody goes looking for it: "Add device" is the first thing
+        opened by a person holding a new board. Nothing is configured here and
+        nothing is stored — the step exists to carry one address, and Submit
+        goes back to the menu.
+
+        It is a form rather than an abort because an abort would read as a
+        failure, and rather than a link buried in another step's description
+        because that is not where anybody looks for it.
+        """
+        if user_input is not None:
+            return await self.async_step_user()
+
+        return self.async_show_form(
+            step_id="install_firmware",
+            data_schema=vol.Schema({}),
+            description_placeholders={"installer_url": INSTALLER_URL},
+            last_step=False,
         )
 
     # ---------------------------------------------------------------- controller
@@ -311,7 +596,7 @@ class MediaControllerConfigFlow(
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
                     title=_controller_title(self.hass, player_entity),
-                    data=_stored_controller(player_entity, []),
+                    data=_stored_controller(player_entity),
                 )
 
         return self.async_show_form(
@@ -322,7 +607,7 @@ class MediaControllerConfigFlow(
             errors=errors,
         )
 
-    # --------------------------------------------------------------------- panel
+    # ----------------------------------------------------------- discovery
 
     async def async_step_zeroconf(
         self,
@@ -338,18 +623,36 @@ class MediaControllerConfigFlow(
             return self.async_abort(reason="no_panel_id")
 
         await self.async_set_unique_id(panel_unique_id(panel_id))
+        # The port is refreshed alongside the address, and it has to be: a
+        # probe that failed while somebody was typing a code stores a zero,
+        # and a zero means "this panel serves nothing" for the rest of its
+        # life. Nothing else ever put it back, so one unlucky moment demoted a
+        # panel Home Assistant pushes to into one it waits to be polled by.
+        #
+        # A panel announces itself continuously, so healing it here means the
+        # entry repairs itself the next time the device says where it is.
         self._abort_if_unique_id_configured(
-            updates={CONF_HOST: discovery_info.host}
+            updates={
+                CONF_HOST: discovery_info.host,
+                CONF_PANEL_PORT: int(discovery_info.port or 0),
+            }
         )
 
         self._panel_id = panel_id
         self._profile = panel_profile(
             _text_property(properties, ZEROCONF_PROP_PROFILE)
         )
+        self._registry = []
+        self._retired = []
         self._panel_name = (
             _text_property(properties, ZEROCONF_PROP_NAME) or panel_id
         )
         self._panel_host = discovery_info.host
+        # A tablet advertises port 0 because it serves nothing; the ESP32
+        # firmware advertises the port its provisioning endpoint is on. The
+        # record therefore says which way round pairing runs, with no second
+        # service type and no new TXT key.
+        self._panel_port = int(discovery_info.port or 0)
 
         # Shown on the discovery card in the UI.
         self.context["title_placeholders"] = {
@@ -358,53 +661,53 @@ class MediaControllerConfigFlow(
         }
         return await self.async_step_pair()
 
-    async def async_step_panel(
+    async def async_step_integration_discovery(
         self,
-        user_input: dict[str, Any] | None = None,
+        discovery_info: dict[str, Any],
     ) -> ConfigFlowResult:
-        """Add a panel by hand, for a device that cannot announce itself.
+        """Offer a panel that asked for a token instead of announcing itself.
 
-        A controller is not required to get this far: if none exists, the flow
-        offers to build one after pairing, in async_step_new_controller.
+        A panel with no token polls the provisioning endpoint every three
+        seconds and is answered `unknown_panel` until somebody adds it. That
+        poll is a discovery: it proves the panel exists, it proves it can
+        reach Home Assistant, and it carries the panel's identifier. So
+        provision.py starts this flow with it, and a panel that mDNS never
+        reached still turns up as a device to click on.
+
+        Two things the mDNS record would have said are missing: what kind of
+        panel it is, and what it is called. Both are asked on the pairing
+        form rather than here, so that this path is still one form long.
+
+        Nothing may abort except a panel that is already configured: an abort
+        is the result of the discovery, and it would take the card with it.
         """
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            self._profile = panel_profile(user_input[CONF_PROFILE])
-            self._panel_id = user_input[CONF_PANEL_ID].strip().lower()
-            self._panel_name = (
-                str(user_input.get(CONF_NAME) or "").strip() or self._panel_id
-            )
-            await self.async_set_unique_id(panel_unique_id(self._panel_id))
-            self._abort_if_unique_id_configured()
-            return await self.async_step_pair()
+        panel_id = str(discovery_info.get(CONF_PANEL_ID) or "").strip().lower()
+        if not panel_id:
+            return self.async_abort(reason="no_panel_id")
 
-        return self.async_show_form(
-            step_id="panel",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_PROFILE, default=PANEL_PROFILES[0].slug
-                    ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=[
-                                selector.SelectOptionDict(
-                                    value=profile.slug,
-                                    label=(
-                                        f"{profile.name} "
-                                        f"({profile.slot_count} room controls)"
-                                    ),
-                                )
-                                for profile in PANEL_PROFILES
-                            ],
-                            mode=selector.SelectSelectorMode.LIST,
-                        )
-                    ),
-                    vol.Required(CONF_PANEL_ID): selector.TextSelector(),
-                    vol.Optional(CONF_NAME): selector.TextSelector(),
-                }
-            ),
-            errors=errors,
-        )
+        # Also what stops a second card while one is already up: a flow in
+        # progress for this panel ends the new one here.
+        await self.async_set_unique_id(panel_unique_id(panel_id))
+        self._abort_if_unique_id_configured()
+
+        self._panel_id = panel_id
+        self._registry = []
+        self._retired = []
+        # A guess, and only the default of a question that is still asked.
+        self._profile = profile_from_panel_id(panel_id)
+        self._profile_known = False
+        self._panel_name = ""
+        # It polled, so it is the polling kind: nothing is known about where
+        # it is, and nothing may be pushed to it.
+        self._panel_host = ""
+        self._panel_port = 0
+
+        # Shown on the discovery card, before anybody has named it.
+        self.context["title_placeholders"] = {
+            "name": _unnamed_panel(panel_id),
+            "profile": self._profile.name,
+        }
+        return await self.async_step_pair()
 
     # ------------------------------------------------------------------- pairing
 
@@ -422,27 +725,85 @@ class MediaControllerConfigFlow(
         sending anybody off to another flow: adding a panel is one sitting —
         the code, then what it plays from, then its room controls.
 
-        Nothing here may abort, either. This step is what `async_step_zeroconf`
-        returns, so an abort becomes the *result of the discovery* and Home
-        Assistant never offers the device at all. A panel that is announcing
-        itself correctly must always produce a card.
+        Nothing here may abort, either. This step is what both discovery
+        steps return, so an abort becomes the *result of the discovery* and
+        Home Assistant never offers the device at all. A panel that reached
+        Home Assistant at all must always produce a card.
+
+        It also carries the two questions the mDNS record answers and a poll
+        does not — what kind of panel this is, and what to call it — for the
+        panel that arrived the second way. They are asked here rather than
+        before the code because a panel that never answers makes both
+        pointless, and because one form is better than two.
         """
         if user_input is not None:
-            self._pair_error = self._arm_pairing(
-                str(user_input[CONF_PAIRING_CODE]).strip()
-            )
+            if not self._profile_known:
+                # Asked here rather than before the code, because a panel that
+                # never answers makes both answers pointless.
+                self._profile = panel_profile(user_input[CONF_PROFILE])
+                self._panel_name = str(
+                    user_input.get(CONF_NAME) or ""
+                ).strip()
+            code = str(user_input[CONF_PAIRING_CODE]).strip()
+            self._pair_error = await self._async_offer_code(code)
             if self._pair_error is None:
+                if not self._panel_name:
+                    self._panel_name = _unnamed_panel(self._panel_id)
+                if self._panel_confirmed:
+                    # The panel answered directly, so there is nothing to wait
+                    # for. Its token is minted at the end of the form and
+                    # delivered once the entities it names exist.
+                    return await self.async_step_controller_link()
                 return await self.async_step_pair_wait()
 
+        shown = self._panel_name or _unnamed_panel(self._panel_id)
         return self.async_show_form(
             step_id="pair",
-            data_schema=_pairing_schema(),
+            data_schema=self.add_suggested_values_to_schema(
+                _pairing_schema(
+                    None if self._profile_known else self._profile
+                ),
+                {CONF_NAME: shown} if not self._profile_known else {},
+            ),
             errors=_pairing_errors(self._pair_error),
             description_placeholders={
-                "name": self._panel_name,
+                "name": shown,
                 "profile": self._profile.name,
                 "host": self._panel_host or "unknown",
             },
+        )
+
+    async def async_step_ha_url(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Ask where Home Assistant is, when it cannot say itself.
+
+        Only reached for a panel Home Assistant has to push to — a panel that
+        polls already knows the address — and only when the network helpers
+        have nothing to offer. That is rare enough that asking every time
+        would be a step nobody needs, and possible enough that not asking
+        would strand the setup with no way forward.
+        """
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            # Checked against the same rule the panel applies, so a value it
+            # would refuse is caught while somebody is still looking at a form
+            # rather than three steps later in a log line.
+            candidate = normalise_url(user_input.get(CONF_HA_URL))
+            if not candidate:
+                errors[CONF_HA_URL] = "invalid_url"
+            else:
+                self._ha_url = candidate
+                if self.source == config_entries.SOURCE_REAUTH:
+                    return await self._async_finish_reauth()
+                return await self._async_registry_done({})
+
+        return self.async_show_form(
+            step_id="ha_url",
+            data_schema=_ha_url_schema(self._ha_url),
+            errors=errors,
+            description_placeholders={"name": self._panel_name},
         )
 
     async def async_step_pair_wait(
@@ -491,18 +852,52 @@ class MediaControllerConfigFlow(
             return await self.async_step_reauth_confirm()
         return await self.async_step_pair()
 
-    @callback
-    def _arm_pairing(self, code: str) -> str | None:
-        """Open the pairing window for the code that was typed.
+    async def _async_offer_code(self, code: str) -> str | None:
+        """Settle the code, whichever way round this panel pairs.
 
-        No token is minted here. One is created when the entry that owns it is
-        about to exist, so a setup that is closed halfway through leaves
-        nothing usable in Home Assistant.
+        A panel that serves a provisioning endpoint is asked outright, and
+        answers in one request: no token has been minted at this point, so a
+        wrong code costs nothing and leaves nothing behind. A panel that
+        serves nothing has the code held for it instead, and confirms it on
+        its next poll.
+
+        A panel that was discovered on a port but does not answer on it falls
+        back to the poll: an ESP32 still booting, or a device whose web server
+        is busy, must not be told its code was wrong.
         """
+        self._panel_confirmed = False
         if not is_valid_code(code):
             return "invalid_code"
+
+        if self._panel_port and await self._async_panel_answers():
+            error = await async_verify_code(
+                self.hass, self._panel_host, self._panel_port, code
+            )
+            if error is not None:
+                return error
+            self._panel_confirmed = True
+            # The record still has to exist: it is what carries the token from
+            # the moment it is minted to the moment it is delivered.
+            _pairings(self.hass).confirmed(self._panel_id, code)
+            return None
+
         _pairings(self.hass).arm(self._panel_id, code)
         return None
+
+    async def _async_panel_answers(self) -> bool:
+        """Return whether the discovered address really is this panel.
+
+        A no is remembered rather than only returned: the port is what the
+        entry stores to decide the direction of every later delivery, and a
+        device that turned out not to be there must not be pushed to after
+        it was paired the long way round.
+        """
+        if await async_panel_accepts_push(
+            self.hass, self._panel_host, self._panel_port, self._panel_id
+        ):
+            return True
+        self._panel_port = 0
+        return False
 
     async def _async_wait_for_panel(self) -> str | None:
         """Return None once the panel has shown it holds the same code.
@@ -567,7 +962,7 @@ class MediaControllerConfigFlow(
 
         if user_input is not None:
             self._controller_entry_id = user_input[CONF_CONTROLLER_ENTRY_ID]
-            return await self.async_step_slots()
+            return await self.async_step_entities()
 
         default = controllers[0].entry_id
         return self.async_show_form(
@@ -582,7 +977,7 @@ class MediaControllerConfigFlow(
             description_placeholders={
                 "name": self._panel_name,
                 "profile": self._profile.name,
-                "slot_count": str(self._profile.slot_count),
+                "entity_limit": str(self._profile.entity_limit),
                 "host": self._panel_host or "unknown",
             },
         )
@@ -599,10 +994,8 @@ class MediaControllerConfigFlow(
         controller actually needs — which Music Assistant player — and creates
         it before carrying on to the room controls.
 
-        Only the player is asked for. A controller also carries four room slots
-        of its own, but those belong to an ESP32 on the classic firmware; a
-        controller created from here has none, and they can be filled later
-        from its own Configure.
+        Only the player is asked for, because a source has nothing else: the
+        room controls belong to the panel that draws them.
         """
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -615,7 +1008,7 @@ class MediaControllerConfigFlow(
                     errors["base"] = "controller_failed"
                 else:
                     self._controller_entry_id = entry_id
-                    return await self.async_step_slots()
+                    return await self.async_step_entities()
 
         return self.async_show_form(
             step_id="new_controller",
@@ -680,68 +1073,63 @@ class MediaControllerConfigFlow(
         self._abort_if_unique_id_configured()
         return self.async_create_entry(
             title=_controller_title(self.hass, player_entity),
-            data=_stored_controller(player_entity, []),
+            data=_stored_controller(player_entity),
         )
 
-    async def async_step_slots(
+    async def _async_registry_done(
         self,
-        user_input: dict[str, Any] | None = None,
+        user_input: Mapping[str, Any],
     ) -> ConfigFlowResult:
-        """Fill the room-control slots, and finish the panel.
+        """Finish the panel once its room entities have been chosen.
 
-        Submitting this form is what releases the token: it is minted here and
-        the endpoint hands it over once the config sensor the panel has to
-        read exists too.
+        Leaving the registry editor is what releases the token: it is minted
+        here and the endpoint hands it over once the config sensor the panel
+        has to read exists too.
         """
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            state = _pairings(self.hass).state(self._panel_id)
-            if state != STATE_CONFIRMED:
-                # The tablet stopped answering while the form was open, so
-                # the code has to be read off it again.
-                self._pair_error = (
-                    "code_mismatch"
-                    if state == STATE_REJECTED
-                    else "pairing_timeout"
-                )
-                return await self.async_step_pair()
-
-            slots = [
-                slot.as_stored()
-                for slot in slots_from_input(
-                    self.hass, self._profile, user_input
-                )
-            ]
-            error = await self._async_mint_token(
-                self._panel_name or self._panel_id
+        state = _pairings(self.hass).state(self._panel_id)
+        if state != STATE_CONFIRMED:
+            # The tablet stopped answering while the form was open, so the
+            # code has to be read off it again.
+            self._pair_error = (
+                "code_mismatch"
+                if state == STATE_REJECTED
+                else "pairing_timeout"
             )
-            if error is None:
-                return self.async_create_entry(
-                    title=self._panel_name or self._profile.name,
-                    data={
-                        CONF_ENTRY_TYPE: ENTRY_TYPE_PANEL,
-                        CONF_PROFILE: self._profile.slug,
-                        CONF_PANEL_ID: self._panel_id,
-                        CONF_NAME: self._panel_name,
-                        CONF_HOST: self._panel_host,
-                        CONF_CONTROLLER_ENTRY_ID: self._controller_entry_id,
-                        CONF_REFRESH_TOKEN_ID: self._refresh_token_id,
-                        CONF_USER_ID: self._user_id,
-                        CONF_SLOTS: slots,
-                    },
-                )
-            errors = _pairing_errors(error)
+            return await self.async_step_pair()
 
-        return self.async_show_form(
-            step_id="slots",
-            data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(_slot_fields(self._profile)), user_input or {}
-            ),
-            errors=errors,
-            description_placeholders={
-                "name": self._panel_name,
-                "profile": self._profile.name,
-                "slot_count": str(self._profile.slot_count),
+        # A panel that has to be told where Home Assistant is cannot be
+        # finished until somebody has said. Asked last, so the one setup in a
+        # hundred that needs it does not slow down the other ninety-nine.
+        if (
+            self._panel_confirmed
+            and not self._ha_url
+            and async_internal_url(self.hass) is None
+        ):
+            return await self.async_step_ha_url()
+
+        entities = self._stored_registry()
+        error = await self._async_mint_token(
+            self._panel_name or self._panel_id
+        )
+        if error is not None:
+            self._pair_error = error
+            return await self.async_step_pair()
+
+        return self.async_create_entry(
+            title=self._panel_name or self._profile.name,
+            data={
+                CONF_ENTRY_TYPE: ENTRY_TYPE_PANEL,
+                CONF_PROFILE: self._profile.slug,
+                CONF_PANEL_ID: self._panel_id,
+                CONF_NAME: self._panel_name,
+                CONF_HOST: self._panel_host,
+                CONF_PANEL_PORT: self._panel_port,
+                CONF_HA_URL: self._ha_url,
+                CONF_CONTROLLER_ENTRY_ID: self._controller_entry_id,
+                CONF_REFRESH_TOKEN_ID: self._refresh_token_id,
+                CONF_USER_ID: self._user_id,
+                CONF_ENTITIES: entities,
+                CONF_RETIRED_RIDS: list(self._retired),
             },
         )
 
@@ -755,6 +1143,22 @@ class MediaControllerConfigFlow(
         entry = self._get_reauth_entry()
         self._panel_id = entry.data.get(CONF_PANEL_ID, "")
         self._panel_name = entry.title or self._panel_id
+        self._panel_host = entry.data.get(CONF_HOST, "")
+        self._panel_port = int(entry.data.get(CONF_PANEL_PORT) or 0)
+        self._ha_url = entry.data.get(CONF_HA_URL, "")
+        # Read from the entry rather than left at the class default, which is
+        # the first panel profile and would be the wrong device here.
+        self._profile = panel_profile(entry.data.get(CONF_PROFILE))
+        # Every flow that appears as its own card has to fill these in.
+        # `flow_title` is "{name} ({profile})" and is rendered for this flow
+        # exactly as it is for a discovery, so leaving them out does not
+        # produce a plain title — it produces a formatjs MISSING_VALUE error
+        # in place of the row, which is the one row telling somebody their
+        # panel has lost its token.
+        self.context["title_placeholders"] = {
+            "name": self._panel_name,
+            "profile": self._profile.name,
+        }
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -764,14 +1168,16 @@ class MediaControllerConfigFlow(
         """Replace a panel's token without touching its configuration.
 
         Reinstalling the application keeps the token file, so this is only
-        reached by a tablet that was wiped. Its device, its slots, and every
+        reached by a tablet that was wiped. Its device, its registry, and every
         entity ID stay exactly as they were.
         """
         if user_input is not None:
-            self._pair_error = self._arm_pairing(
+            self._pair_error = await self._async_offer_code(
                 str(user_input[CONF_PAIRING_CODE]).strip()
             )
             if self._pair_error is None:
+                if self._panel_confirmed:
+                    return await self._async_finish_reauth()
                 return await self.async_step_pair_wait()
 
         return self.async_show_form(
@@ -784,6 +1190,16 @@ class MediaControllerConfigFlow(
     async def _async_finish_reauth(self) -> ConfigFlowResult:
         """Mint and store the new token of a panel that has answered."""
         entry = self._get_reauth_entry()
+        # Same question as when the panel was added, and it can be a different
+        # answer now: Home Assistant may have been given an internal URL since,
+        # or lost the one it had.
+        if (
+            self._panel_confirmed
+            and not self._ha_url
+            and async_internal_url(self.hass) is None
+        ):
+            return await self.async_step_ha_url()
+
         error = await self._async_mint_token(self._panel_name)
         if error is not None:
             self._pair_error = error
@@ -796,11 +1212,17 @@ class MediaControllerConfigFlow(
             entry.data.get(CONF_USER_ID),
             entry.data.get(CONF_REFRESH_TOKEN_ID),
         )
+        # Reloading is what delivers the new token to a panel that is pushed
+        # to: async_setup_entry finds the pairing waiting with a token
+        # attached and posts it once the config sensor exists again. A panel
+        # that polls collects it the same way it always did.
         return self.async_update_reload_and_abort(
             entry,
             data_updates={
                 CONF_REFRESH_TOKEN_ID: self._refresh_token_id,
                 CONF_USER_ID: self._user_id,
+                CONF_PANEL_PORT: self._panel_port,
+                CONF_HA_URL: self._ha_url,
             },
         )
 
@@ -816,45 +1238,19 @@ class MediaControllerConfigFlow(
 
 
 class MediaControllerOptionsFlow(OptionsFlowWithReload):
-    """Edit what a source plays, and the classic ESP32's room controls.
+    """Edit which Music Assistant player a source plays from.
 
-    The two are asked for separately. Everybody who has a source has a player;
-    almost nobody has a classic-firmware ESP32, and putting its four slots in
-    the same form as the player made every source look like a device with
-    buttons on it. The menu names who the second step is for.
-
-    Options are stored whole, so each step writes both halves: the one it just
-    asked about, and the one it left alone.
+    That is the whole of it. Contract version 8 had a second step here for the
+    four room-control slots of the classic ESP32 firmware; both are gone, and
+    a panel's room controls are edited on the panel.
     """
 
     async def async_step_init(
         self,
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
-        """Offer the two things a source has."""
-        return self.async_show_menu(
-            step_id="init",
-            menu_options=["player", "esp32_slots"],
-        )
-
-    @callback
-    def _options(
-        self,
-        player_entity: str,
-        slots: list[SlotConfig],
-    ) -> dict[str, Any]:
-        """Build the whole options mapping from both halves.
-
-        An empty player is left out rather than written: the value stored when
-        the entry was created is then still what the setup reads, and a source
-        cannot be left bound to nothing by editing its slots.
-        """
-        data: dict[str, Any] = {
-            CONF_SLOTS: [slot.as_stored() for slot in slots]
-        }
-        if player_entity:
-            data[CONF_PLAYER_ENTITY] = player_entity
-        return data
+        """Ask the one question a source has."""
+        return await self.async_step_player()
 
     async def async_step_player(
         self,
@@ -877,10 +1273,7 @@ class MediaControllerOptionsFlow(OptionsFlowWithReload):
                     unique_id=_controller_unique_id(registry_entry),
                 )
                 return self.async_create_entry(
-                    data=self._options(
-                        player_entity,
-                        _controller_slots(self.config_entry),
-                    )
+                    data={CONF_PLAYER_ENTITY: player_entity}
                 )
 
         current = {
@@ -915,100 +1308,114 @@ class MediaControllerOptionsFlow(OptionsFlowWithReload):
                 return True
         return False
 
-    async def async_step_esp32_slots(
-        self,
-        user_input: dict[str, Any] | None = None,
-    ) -> ConfigFlowResult:
-        """Remap the room controls of a classic-firmware ESP32."""
-        current = _controller_slots(self.config_entry)
-        if user_input is not None:
-            slots = slots_from_input(
-                self.hass, CONTROLLER_PROFILE, user_input, current
-            )
-            return self.async_create_entry(
-                data=self._options(
-                    _entry_player_entity(self.config_entry) or "",
-                    slots,
-                )
-            )
+class PanelOptionsFlow(RegistryFlowMixin, OptionsFlowWithReload):
+    """Edit what one panel plays from and the room entities it draws, at once.
 
-        return self.async_show_form(
-            step_id="esp32_slots",
-            data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(_slot_fields(CONTROLLER_PROFILE)),
-                user_input or suggested_slot_values(current),
-            ),
-            description_placeholders={
-                "slot_count": str(CONTROLLER_PROFILE.slot_count),
-                "profile": CONTROLLER_PROFILE.name,
-            },
-        )
+    The device type is not offered again: it decides the size of the registry
+    and how the panel is updated, so changing it is a delete-and-add
+    operation. The controller is offered, because moving a panel to another
+    player is a remapping like any other and used to require deleting the
+    panel and pairing the tablet again.
 
-
-class PanelOptionsFlow(OptionsFlowWithReload):
-    """Edit what one panel plays from and the room controls it draws.
-
-    The device type is not offered again: it decides how many proxies exist,
-    so changing it is a delete-and-add operation. The controller is offered,
-    because moving a panel to another player is a remapping like any other and
-    used to require deleting the panel and pairing the tablet again.
+    Both are one form. A panel has little enough to configure that a menu only
+    added clicks, and options are stored whole, so one submission writes the
+    source and the registry together rather than each branch having to write
+    the half it did not ask about.
     """
+
+    # Read once from the entry, by _async_load, and then edited in place by
+    # the mixin. Never mutated through these class attributes.
+    _registry: list[RegistryEntry] = []
+    _retired: list[str] = []
+    _loaded: bool = False
 
     async def async_step_init(
         self,
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
-        """Options always start here; the panel form has its own step."""
-        return await self.async_step_slots(user_input)
+        """Enter at the step every options flow has to start from."""
+        return await self.async_step_panel_init(user_input)
 
-    async def async_step_slots(
+    async def async_step_panel_init(
         self,
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
-        """Remap the panel's controller and slots, and reload automatically."""
+        """Show the whole of a panel's configuration on one page.
+
+        The step is `panel_init` rather than `init`: both options flows of
+        this domain start at `async_step_init`, and a shared step ID would
+        make them share a title and a description too. It is a real step and
+        not merely a step ID passed to the form, because Home Assistant
+        re-runs the shown step by name when the dialog is opened.
+        """
+        self._async_load()
+        return await self.async_step_entities(user_input)
+
+    @callback
+    def _registry_step_id(self) -> str:
+        """Render and translate the registry form as the panel's own page."""
+        return "panel_init"
+
+    @callback
+    def _registry_extra_fields(self) -> dict[Any, Any]:
+        """Ask for the source above the groups, on the same page."""
+        return {
+            vol.Required(
+                CONF_CONTROLLER_ENTRY_ID
+            ): _controller_selector(self.hass),
+        }
+
+    @callback
+    def _registry_extra_suggested(self) -> dict[str, Any]:
+        """Start the source field on the source in use."""
+        return {CONF_CONTROLLER_ENTRY_ID: self._controller_entry_id()}
+
+    @callback
+    def _registry_extra_placeholders(self) -> dict[str, str]:
+        """Name the panel being configured."""
+        return {"name": self.config_entry.title}
+
+    @callback
+    def _async_load(self) -> None:
+        """Read the stored registry once, before anything edits it."""
+        if self._loaded:
+            return
         entry = self.config_entry
-        profile = panel_profile(entry.data.get(CONF_PROFILE))
-        current = (
-            stored_slots(entry.options, CONF_SLOTS)
-            if CONF_SLOTS in entry.options
-            else stored_slots(entry.data, CONF_SLOTS)
+        self._profile = panel_profile(entry.data.get(CONF_PROFILE))
+        source = (
+            entry.options if CONF_ENTITIES in entry.options else entry.data
         )
-        controller_entry_id = entry.options.get(
+        self._registry = stored_entries(source, CONF_ENTITIES)
+        self._retired = stored_retired_rids(source, CONF_RETIRED_RIDS)
+        self._loaded = True
+
+    @callback
+    def _controller_entry_id(self) -> str:
+        """Return the source this panel currently plays from."""
+        entry = self.config_entry
+        return entry.options.get(
             CONF_CONTROLLER_ENTRY_ID,
             entry.data.get(CONF_CONTROLLER_ENTRY_ID, ""),
         )
 
-        if user_input is not None:
-            slots = slots_from_input(self.hass, profile, user_input, current)
-            return self.async_create_entry(
-                data={
-                    CONF_CONTROLLER_ENTRY_ID: user_input[
-                        CONF_CONTROLLER_ENTRY_ID
-                    ],
-                    CONF_SLOTS: [slot.as_stored() for slot in slots],
-                }
-            )
-
-        suggested: dict[str, Any] = {
-            CONF_CONTROLLER_ENTRY_ID: controller_entry_id
+    @callback
+    def _options(self, controller_entry_id: str) -> dict[str, Any]:
+        """Build the whole options mapping from both halves."""
+        return {
+            CONF_CONTROLLER_ENTRY_ID: controller_entry_id,
+            CONF_ENTITIES: self._stored_registry(),
+            CONF_RETIRED_RIDS: list(self._retired),
         }
-        suggested.update(suggested_slot_values(current))
-        return self.async_show_form(
-            step_id="slots",
-            data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(
-                    {
-                        vol.Required(
-                            CONF_CONTROLLER_ENTRY_ID
-                        ): _controller_selector(self.hass),
-                        **_slot_fields(profile),
-                    }
-                ),
-                suggested,
-            ),
-            description_placeholders={
-                "name": entry.title,
-                "profile": profile.name,
-                "slot_count": str(profile.slot_count),
-            },
+
+    async def _async_registry_done(
+        self,
+        user_input: Mapping[str, Any],
+    ) -> ConfigFlowResult:
+        """Store both halves of the page and reload the panel."""
+        controller_entry_id = (
+            user_input.get(CONF_CONTROLLER_ENTRY_ID)
+            or self._controller_entry_id()
+        )
+        return self.async_create_entry(
+            data=self._options(str(controller_entry_id))
         )

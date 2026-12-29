@@ -71,6 +71,38 @@ def async_unregister_panel(hass: HomeAssistant, panel_id: str) -> None:
     hass.data.get(DOMAIN, {}).get(DATA_PANELS, {}).pop(panel_id, None)
 
 
+def async_resolve_panel(
+    hass: HomeAssistant,
+    request: web.Request,
+    panel_id: str,
+) -> tuple[PanelRegistration | None, str | None]:
+    """Return the loaded panel a request may act on, or why it may not.
+
+    This is the one ownership rule of every authenticated panel endpoint, in
+    one place: a panel is reachable only while its entry is loaded, and only
+    the Home Assistant user created for that panel may speak for it. A second
+    endpoint gets exactly the isolation the first one already has, rather than
+    a second implementation of it that can drift.
+
+    The failure is returned rather than raised so that each endpoint keeps
+    control of its own answers.
+    """
+    panels: dict[str, PanelRegistration] = hass.data.get(DOMAIN, {}).get(
+        DATA_PANELS, {}
+    )
+    registration = panels.get(panel_id)
+    if registration is None:
+        return None, STATUS_UNKNOWN_PANEL
+
+    user = request.get("hass_user")
+    if user is None or user.id != registration.user_id:
+        _LOGGER.warning(
+            "Refused a request for panel %s from another account", panel_id
+        )
+        return None, STATUS_WRONG_PANEL
+    return registration, None
+
+
 class PanelStatusView(HomeAssistantView):
     """Accept one panel's report about itself."""
 
@@ -80,6 +112,13 @@ class PanelStatusView(HomeAssistantView):
     def __init__(self, hass: HomeAssistant) -> None:
         """Hold the objects the request needs; there is one view per setup."""
         self._hass = hass
+        # Panel ids already named in the log as belonging to nothing loaded.
+        # A panel reports every minute, so the first one is a warning and the
+        # rest are silent: this is a state somebody has to be told about --
+        # the panel is running, believes it is paired, and everything Home
+        # Assistant shows about it is frozen at the last report it accepted --
+        # but it must not become a line a minute for as long as it lasts.
+        self._unclaimed: set[str] = set()
 
     async def post(self, request: web.Request) -> web.Response:
         """Record a status report from the panel that owns this token."""
@@ -100,40 +139,59 @@ class PanelStatusView(HomeAssistantView):
                 {"status": STATUS_INVALID_REPORT}, status_code=400
             )
 
-        panels: dict[str, PanelRegistration] = self._hass.data.get(
-            DOMAIN, {}
-        ).get(DATA_PANELS, {})
-        registration = panels.get(panel_id)
+        registration, error = async_resolve_panel(
+            self._hass, request, panel_id
+        )
+        if error == STATUS_WRONG_PANEL:
+            return self.json({"status": STATUS_WRONG_PANEL}, status_code=403)
         if registration is None:
+            if panel_id not in self._unclaimed:
+                self._unclaimed.add(panel_id)
+                _LOGGER.warning(
+                    "Panel %s is reporting, but no loaded entry claims that "
+                    "id; every report from it is being refused and what Home "
+                    "Assistant shows about that panel will not move",
+                    panel_id,
+                )
             return self.json(
                 {"status": STATUS_UNKNOWN_PANEL}, status_code=404
             )
 
-        user = request.get("hass_user")
-        if user is None or user.id != registration.user_id:
-            _LOGGER.warning(
-                "Refused a status report for panel %s from another account",
-                panel_id,
-            )
-            return self.json({"status": STATUS_WRONG_PANEL}, status_code=403)
-
+        self._unclaimed.discard(panel_id)
         registration.state.apply_report(payload)
-        self._async_update_version(registration)
+        self._async_update_device(registration)
         return self.json({"status": STATUS_OK})
 
-    def _async_update_version(self, registration: PanelRegistration) -> None:
-        """Show the application version the tablet is running on its device.
+    def _async_update_device(self, registration: PanelRegistration) -> None:
+        """Put what a report says about the panel itself on its device.
 
-        It belongs on the device rather than in an entity: it is the same kind
-        of fact as the model, it is what tells you which tablet in a house is
-        behind, and it does not deserve a row in the history database.
+        Both facts here belong on the device rather than in an entity: they
+        are the same kind of fact as the model, and neither deserves a row in
+        the history database.
+
+        * the application version is what tells you which tablet in a house is
+          behind;
+        * the editor address becomes the link on the device page, so the way
+          to the panel's own layout editor is where somebody looking at that
+          panel already is, instead of a port they have to remember.
         """
-        version = registration.state.status.app_version
-        if not version:
-            return
+        status = registration.state.status
         registry = dr.async_get(self._hass)
         device = registry.async_get_device(
             identifiers={(DOMAIN, registration.entry_id)}
         )
-        if device is not None and device.sw_version != version:
-            registry.async_update_device(device.id, sw_version=version)
+        if device is None:
+            return
+
+        changes: dict[str, Any] = {}
+        if status.app_version and device.sw_version != status.app_version:
+            changes["sw_version"] = status.app_version
+        # A panel that serves no editor — a tablet with `web_port=0`, or a
+        # client that has none at all — reports no address, and the link is
+        # then taken off the device rather than left pointing at a port
+        # nothing answers on.
+        configuration_url = status.editor_url or None
+        if device.configuration_url != configuration_url:
+            changes["configuration_url"] = configuration_url
+        if changes:
+            registry.async_update_device(device.id, **changes)

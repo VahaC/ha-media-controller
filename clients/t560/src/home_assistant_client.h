@@ -18,11 +18,16 @@ gboolean home_assistant_client_get_state(HomeAssistantClient *client,
                                          gpointer user_data,
                                          GDestroyNotify user_data_destroy);
 gboolean home_assistant_client_call_service(HomeAssistantClient *client,
-                                            const gchar *domain,
-                                            const gchar *service,
-                                            const gchar *json,
-                                            HomeAssistantResponse callback,
-                                            gpointer user_data);
+                                             const gchar *domain,
+                                             const gchar *service,
+                                             const gchar *json,
+                                             HomeAssistantResponse callback,
+                                             gpointer user_data);
+/* A service call that answers with the service's response data, such as
+ * weather.get_forecasts. Without it the answer is a bare empty list. */
+gboolean home_assistant_client_call_service_response(
+    HomeAssistantClient *client, const gchar *domain, const gchar *service,
+    const gchar *json, HomeAssistantResponse callback, gpointer user_data);
 /* The pairing request is the only one a panel makes before it has a token,
  * so a NULL token is valid and simply omits the Authorization header. */
 gboolean home_assistant_client_post_path(HomeAssistantClient *client,
@@ -31,6 +36,20 @@ gboolean home_assistant_client_post_path(HomeAssistantClient *client,
                                          HomeAssistantResponse callback,
                                          gpointer user_data,
                                          GDestroyNotify user_data_destroy);
+/* The layout backup: a document Home Assistant stores and hands back without
+ * ever parsing it. See the panel layout endpoint in docs/CONTRACT.md. */
+gboolean home_assistant_client_put_path(HomeAssistantClient *client,
+                                        const gchar *path,
+                                        const gchar *body,
+                                        const gchar *content_type,
+                                        HomeAssistantResponse callback,
+                                        gpointer user_data,
+                                        GDestroyNotify user_data_destroy);
+gboolean home_assistant_client_get_path(HomeAssistantClient *client,
+                                        const gchar *path,
+                                        HomeAssistantResponse callback,
+                                        gpointer user_data,
+                                        GDestroyNotify user_data_destroy);
 gboolean home_assistant_client_get_url(HomeAssistantClient *client,
                                        const gchar *url,
                                        gint priority,

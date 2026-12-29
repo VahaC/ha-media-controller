@@ -4,6 +4,8 @@
 
 #include <glib/gstdio.h>
 
+#include <string.h>
+
 #define PANEL_CONFIG_CACHE_NAME "layout.json"
 
 static gint clamp_kelvin(gdouble value, gint fallback)
@@ -15,10 +17,15 @@ static gint clamp_kelvin(gdouble value, gint fallback)
 
 /* An unknown control name is ignored rather than treated as an error, so the
  * integration can add one without breaking a released panel. */
-static void read_controls(JsonArray *controls, PanelRoom *room)
+static void read_controls(JsonArray *controls, PanelEntity *entity)
 {
-    room->brightness = FALSE;
-    room->color_temperature = FALSE;
+    entity->togglable = FALSE;
+    entity->brightness = FALSE;
+    entity->color_temperature = FALSE;
+    entity->target_temperature = FALSE;
+    entity->position = FALSE;
+    entity->stoppable = FALSE;
+    entity->percentage = FALSE;
     if (controls == NULL)
         return;
 
@@ -26,37 +33,105 @@ static void read_controls(JsonArray *controls, PanelRoom *room)
         const gchar *control = json_array_get_string_element(controls, i);
         if (control == NULL)
             continue;
-        if (g_str_equal(control, "brightness"))
-            room->brightness = TRUE;
+        if (g_str_equal(control, "toggle"))
+            entity->togglable = TRUE;
+        else if (g_str_equal(control, "brightness"))
+            entity->brightness = TRUE;
         else if (g_str_equal(control, "color_temp"))
-            room->color_temperature = TRUE;
+            entity->color_temperature = TRUE;
+        else if (g_str_equal(control, "target_temperature"))
+            entity->target_temperature = TRUE;
+        else if (g_str_equal(control, "position"))
+            entity->position = TRUE;
+        else if (g_str_equal(control, "stop"))
+            entity->stoppable = TRUE;
+        else if (g_str_equal(control, "percentage"))
+            entity->percentage = TRUE;
     }
 }
 
-static gboolean read_room(JsonObject *object, PanelRoom *room)
+/* A thermostat's setpoint bounds. Unlike the Kelvin pair there is no
+ * plausible range to sanity-check them against: the payload carries no unit,
+ * so 7-35 and 45-95 are both ordinary. All that can be checked is that they
+ * are ordered and that the step is a real step, and the fallbacks are Home
+ * Assistant's own Celsius defaults, which is what the integration would have
+ * sent had the entity reported nothing. */
+static void read_temperature_bounds(JsonObject *object, PanelEntity *entity)
 {
-    const gchar *entity = json_object_string(object, "entity", NULL);
-    if (entity == NULL || *entity == '\0')
-        return FALSE;
+    gdouble value = 0.0;
+
+    entity->min_temp = json_object_number(object, "min_temp", &value)
+                           ? value
+                           : 7.0;
+    entity->max_temp = json_object_number(object, "max_temp", &value)
+                           ? value
+                           : 35.0;
+    if (entity->max_temp <= entity->min_temp) {
+        entity->min_temp = 7.0;
+        entity->max_temp = 35.0;
+    }
+    entity->temp_step =
+        json_object_number(object, "target_temp_step", &value) && value > 0.0
+            ? value
+            : 0.5;
+}
+
+/* The domain is repeated in the payload so that a client can pick a card
+ * without parsing the entity ID. It is trusted when present and derived from
+ * the entity ID when it is not, which is what a payload from an integration
+ * that predates the field looks like. */
+static gchar *read_domain(JsonObject *object, const gchar *entity_id)
+{
+    const gchar *domain = json_object_string(object, "domain", NULL);
+    if (domain != NULL && *domain != '\0')
+        return g_strdup(domain);
+
+    const gchar *separator = strchr(entity_id, '.');
+    return separator != NULL
+               ? g_strndup(entity_id, (gsize)(separator - entity_id))
+               : g_strdup("");
+}
+
+/* An element with no entity, or with no rid, is skipped rather than drawn:
+ * the rid is what a card on this tablet is keyed on, so an element without
+ * one could never be placed on the grid in the first place. */
+static PanelEntity *read_entity(JsonObject *object)
+{
+    const gchar *entity_id = json_object_string(object, "entity", NULL);
+    const gchar *rid = json_object_string(object, "rid", NULL);
+
+    if (entity_id == NULL || *entity_id == '\0')
+        return NULL;
+    if (rid == NULL || *rid == '\0')
+        return NULL;
 
     gdouble value = 0.0;
-    room->slot = json_object_number(object, "slot", &value) && value > 0.0
-                     ? (guint)value
-                     : 0;
-    room->entity = g_strdup(entity);
-    room->label = g_strdup(json_object_string(object, "label", entity));
-    read_controls(json_optional_array(object, "controls"), room);
-    room->min_kelvin = json_object_number(object, "min_kelvin", &value)
-                           ? clamp_kelvin(value, 2000)
-                           : 2000;
-    room->max_kelvin = json_object_number(object, "max_kelvin", &value)
-                           ? clamp_kelvin(value, 6500)
-                           : 6500;
-    if (room->max_kelvin <= room->min_kelvin) {
-        room->min_kelvin = 2000;
-        room->max_kelvin = 6500;
+    PanelEntity *entity = g_new0(PanelEntity, 1);
+
+    entity->rid = g_strdup(rid);
+    entity->entity = g_strdup(entity_id);
+    entity->name = g_strdup(json_object_string(object, "name", entity_id));
+    entity->domain = read_domain(object, entity_id);
+    /* Absent means the person chose no picture and the domain decides, which
+     * is every element until somebody opens the editor. An integration older
+     * than the catalog sends nothing here and every card keeps the artwork it
+     * always had. */
+    const gchar *icon = json_object_string(object, "icon", NULL);
+    if (icon != NULL && *icon != '\0')
+        entity->icon = g_strdup(icon);
+    read_controls(json_optional_array(object, "controls"), entity);
+    entity->min_kelvin = json_object_number(object, "min_kelvin", &value)
+                             ? clamp_kelvin(value, 2000)
+                             : 2000;
+    entity->max_kelvin = json_object_number(object, "max_kelvin", &value)
+                             ? clamp_kelvin(value, 6500)
+                             : 6500;
+    if (entity->max_kelvin <= entity->min_kelvin) {
+        entity->min_kelvin = 2000;
+        entity->max_kelvin = 6500;
     }
-    return TRUE;
+    read_temperature_bounds(object, entity);
+    return entity;
 }
 
 /* Home Assistant clamps every setting before it sends one, so these bounds
@@ -194,16 +269,35 @@ gboolean panel_config_parse_state(JsonObject *state, PanelLayout *layout,
     read_settings(attributes, &parsed.settings);
     read_commands(attributes, &parsed.commands);
 
-    JsonArray *slots = json_optional_array(attributes, "slots");
-    guint length = slots != NULL ? json_array_get_length(slots) : 0;
-    for (guint i = 0; i < length && parsed.room_count < PANEL_ROOM_MAX; i++) {
-        JsonNode *node = json_array_get_element(slots, i);
+    /* The select Home Assistant holds this panel's skin in. Absent means the
+     * integration offered none, and the panel simply has no local skin
+     * picker to show. */
+    const gchar *skin_select = json_object_string(attributes, "skin_select",
+                                                  NULL);
+    if (skin_select != NULL && *skin_select != '\0')
+        parsed.skin_select_entity = g_strdup(skin_select);
+
+    /* The integration sends its own ceiling. A payload naming none, or naming
+     * an unreasonable one, is trusted only as far as this build's own. */
+    gdouble limit = 0.0;
+    guint entity_limit = PANEL_ENTITY_LIMIT;
+    if (json_object_number(attributes, "entity_limit", &limit) && limit > 0.0)
+        entity_limit = (guint)MIN(limit, (gdouble)PANEL_ENTITY_LIMIT);
+
+    /* Only a panel is sent this block, and a panel is sent no `slots` at all.
+     * A payload carrying neither is not an error: it is a panel with no room
+     * controls configured yet, and the grid draws itself empty. */
+    parsed.entities = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)panel_entity_free);
+    JsonArray *entities = json_optional_array(attributes, "entities");
+    guint length = entities != NULL ? json_array_get_length(entities) : 0;
+    for (guint i = 0; i < length && parsed.entities->len < entity_limit; i++) {
+        JsonNode *node = json_array_get_element(entities, i);
         if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node))
             continue;
-        if (read_room(json_node_get_object(node),
-                      &parsed.rooms[parsed.room_count])) {
-            parsed.room_count++;
-        }
+        PanelEntity *entity = read_entity(json_node_get_object(node));
+        if (entity != NULL)
+            g_ptr_array_add(parsed.entities, entity);
     }
 
     panel_layout_clear(layout);
@@ -219,7 +313,11 @@ gboolean panel_config_parse_json(const gchar *data, gssize length,
     JsonParser *parser = json_parser_new();
     GError *error = NULL;
 
+    /* A document of nothing but whitespace parses without error and leaves no
+     * root at all, so the node is checked for existence before its type. A
+     * truncated cache file looks exactly like that. */
     if (!json_parser_load_from_data(parser, data, length, &error) ||
+        json_parser_get_root(parser) == NULL ||
         !JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser))) {
         *error_message = error != NULL
                              ? g_strdup(error->message)
@@ -271,4 +369,88 @@ void panel_config_store_cache(const gchar *data, gsize length)
         g_chmod(path, 0600);
     }
     g_free(path);
+}
+
+/* Everything about one registry element that is not its display name or its
+ * picture. A rename changes neither what a card acts on nor what it may
+ * draw, so the room page keeps its cards, its states and its polls; anything
+ * else moves controls around and still needs a restart. */
+static gboolean entity_structure_matches(const PanelEntity *current,
+                                         const PanelEntity *candidate)
+{
+    if (g_strcmp0(current->rid, candidate->rid) != 0 ||
+        g_strcmp0(current->entity, candidate->entity) != 0 ||
+        g_strcmp0(current->domain, candidate->domain) != 0)
+        return FALSE;
+    if (current->togglable != candidate->togglable ||
+        current->brightness != candidate->brightness ||
+        current->color_temperature != candidate->color_temperature ||
+        current->target_temperature != candidate->target_temperature ||
+        current->position != candidate->position ||
+        current->stoppable != candidate->stoppable ||
+        current->percentage != candidate->percentage)
+        return FALSE;
+    if (current->min_kelvin != candidate->min_kelvin ||
+        current->max_kelvin != candidate->max_kelvin ||
+        current->min_temp != candidate->min_temp ||
+        current->max_temp != candidate->max_temp ||
+        current->temp_step != candidate->temp_step)
+        return FALSE;
+    return TRUE;
+}
+
+gboolean panel_layout_is_appearance_only(const PanelLayout *current,
+                                         const PanelLayout *candidate)
+{
+    g_return_val_if_fail(current != NULL, FALSE);
+    g_return_val_if_fail(candidate != NULL, FALSE);
+
+    /* The player the panel follows is layout: following another one is a
+     * different panel, not a renamed card. */
+    if (g_strcmp0(current->player_entity, candidate->player_entity) != 0 ||
+        g_strcmp0(current->queue_entity, candidate->queue_entity) != 0 ||
+        g_strcmp0(current->playlists_entity, candidate->playlists_entity) !=
+            0)
+        return FALSE;
+
+    guint count = current->entities != NULL ? current->entities->len : 0;
+    guint other = candidate->entities != NULL ? candidate->entities->len : 0;
+    if (count != other)
+        return FALSE;
+    for (guint i = 0; i < count; i++) {
+        const PanelEntity *was = g_ptr_array_index(current->entities, i);
+        const PanelEntity *now = g_ptr_array_index(candidate->entities, i);
+        if (!entity_structure_matches(was, now))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+void panel_layout_apply_appearance(PanelLayout *layout,
+                                   const PanelLayout *appearance)
+{
+    g_return_if_fail(layout != NULL);
+    g_return_if_fail(appearance != NULL);
+
+    guint count = layout->entities != NULL ? layout->entities->len : 0;
+    guint other = appearance->entities != NULL ? appearance->entities->len
+                                              : 0;
+    /* The caller asked panel_layout_is_appearance_only first. A mismatch
+     * here means it did not, and adopting half a registry would leave cards
+     * pointing at elements that are no longer there. */
+    g_return_if_fail(count == other);
+
+    for (guint i = 0; i < count; i++) {
+        PanelEntity *was = g_ptr_array_index(layout->entities, i);
+        const PanelEntity *now = g_ptr_array_index(appearance->entities, i);
+
+        g_return_if_fail(g_strcmp0(was->rid, now->rid) == 0);
+        g_free(was->name);
+        was->name = g_strdup(now->name);
+        g_free(was->icon);
+        was->icon = now->icon != NULL ? g_strdup(now->icon) : NULL;
+    }
+    /* Adopted so that the next poll compares against what is on screen
+     * rather than against what the panel started with. */
+    layout->revision = appearance->revision;
 }

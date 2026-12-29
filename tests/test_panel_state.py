@@ -47,6 +47,29 @@ class SettingsTests(unittest.TestCase):
         settings = panel_state.PanelSettings.from_stored(None)
         self.assertEqual(settings.player_skin, "")
 
+    def test_no_rotation_is_chosen_by_default(self) -> None:
+        settings = panel_state.PanelSettings.from_stored(None)
+        self.assertIsNone(settings.screen_rotation)
+        self.assertNotIn("screen_rotation", settings.as_payload())
+
+    def test_supported_rotations_survive_a_round_trip(self) -> None:
+        for angle in (0, 90, 180, 270):
+            with self.subTest(angle=angle):
+                settings = panel_state.PanelSettings.from_stored(
+                    {"screen_rotation": angle}
+                )
+                self.assertEqual(settings.screen_rotation, angle)
+                self.assertEqual(settings.as_payload()["screen_rotation"], angle)
+
+    def test_invalid_rotations_are_dropped(self) -> None:
+        for angle in (None, True, "180", -90, 45, 360):
+            with self.subTest(angle=angle):
+                settings = panel_state.PanelSettings.from_stored(
+                    {"screen_rotation": angle}
+                )
+                self.assertIsNone(settings.screen_rotation)
+                self.assertNotIn("screen_rotation", settings.as_payload())
+
     def test_an_unchosen_skin_is_left_out_of_the_payload(self) -> None:
         """A client that was never configured keeps its own fallback."""
         settings = panel_state.PanelSettings.from_stored(None)
@@ -184,6 +207,81 @@ class PageCommandTests(unittest.TestCase):
             self.assertTrue(state.request_page(page, at=1))
 
 
+class UpdateCommandTests(unittest.TestCase):
+    """Verify the command that installs a firmware, and what it leaves behind.
+
+    This is the state machine the update entity draws its four faces from —
+    up to date, available, installing, failed — so it is tested here, where
+    no Home Assistant runtime is needed to reach it.
+    """
+
+    def test_the_command_carries_a_version_and_a_moment_only(self) -> None:
+        # No address, no digest, no nonce. The config sensor is an entity:
+        # its attributes are readable by every account in the installation.
+        state = panel_state.PanelState()
+        self.assertTrue(state.request_update("0.6.0", at=1700))
+        self.assertEqual(
+            state.commands.as_payload()["update"],
+            {"version": "0.6.0", "at": 1700},
+        )
+
+    def test_no_update_command_is_sent_before_one_is_asked_for(self) -> None:
+        state = panel_state.PanelState()
+        self.assertNotIn("update", state.commands.as_payload())
+
+    def test_a_version_that_could_not_be_one_is_refused(self) -> None:
+        state = panel_state.PanelState()
+        for version in ("", "   ", "0" * 33):
+            with self.subTest(version=version):
+                self.assertFalse(state.request_update(version, at=1700))
+                self.assertNotIn("update", state.commands.as_payload())
+
+    def test_a_later_request_replaces_the_earlier_one(self) -> None:
+        state = panel_state.PanelState()
+        state.request_update("0.6.0", at=1700)
+        state.request_update("0.7.0", at=1800)
+        self.assertEqual(
+            state.commands.as_payload()["update"],
+            {"version": "0.7.0", "at": 1800},
+        )
+
+    def test_nothing_is_installing_until_something_is_asked_for(self) -> None:
+        state = panel_state.PanelState()
+        self.assertFalse(state.update_in_progress(now=0.0))
+
+    def test_a_request_reads_as_installing(self) -> None:
+        state = panel_state.PanelState()
+        state.request_update("0.6.0", at=1700, now=0.0)
+        self.assertTrue(state.update_in_progress(now=60.0))
+
+    def test_the_panel_reporting_the_new_build_ends_it(self) -> None:
+        # The only thing that can say an update finished: the device is
+        # unreachable for the whole of one and says nothing about it after.
+        state = panel_state.PanelState()
+        state.request_update("0.6.0", at=1700, now=0.0)
+        state.apply_report({"version": "0.6.0"}, now=30.0, wall=30.0)
+        self.assertFalse(state.update_in_progress(now=31.0))
+
+    def test_the_panel_reporting_the_old_build_does_not(self) -> None:
+        # A report arrives every minute, and one from before the device even
+        # started the download must not be read as an install that finished.
+        state = panel_state.PanelState()
+        state.request_update("0.6.0", at=1700, now=0.0)
+        state.apply_report({"version": "0.5.1"}, now=30.0, wall=30.0)
+        self.assertTrue(state.update_in_progress(now=31.0))
+
+    def test_an_install_that_never_finishes_stops_being_one(self) -> None:
+        # What the update entity shows as a failure: the window closes, the
+        # panel is on the build it was on, and the update is pending again.
+        state = panel_state.PanelState()
+        state.request_update("0.6.0", at=1700, now=0.0)
+        self.assertFalse(
+            state.update_in_progress(
+                now=panel_state.UPDATE_TIMEOUT_SECONDS + 1.0
+            )
+        )
+
+
 class UptimeTests(unittest.TestCase):
     """Verify that the start time stays still while the panel does."""
 
@@ -237,6 +335,7 @@ class StatusReportTests(unittest.TestCase):
                 "uptime_seconds": 4210,
                 "wifi_dbm": -53,
                 "temperature_c": 31.5,
+                "editor_url": "http://192.168.1.105:8730/",
             }
         )
         self.assertEqual(status.battery_percent, 82)
@@ -250,6 +349,7 @@ class StatusReportTests(unittest.TestCase):
         self.assertEqual(status.uptime_seconds, 4210)
         self.assertEqual(status.wifi_dbm, -53)
         self.assertEqual(status.temperature_c, 31.5)
+        self.assertEqual(status.editor_url, "http://192.168.1.105:8730/")
 
     def test_empty_report_reads_as_nothing_known(self) -> None:
         status = panel_state.PanelStatus.from_report({})
@@ -258,6 +358,7 @@ class StatusReportTests(unittest.TestCase):
         self.assertEqual(status.brightness, -1)
         self.assertEqual(status.page, "")
         self.assertEqual(status.contract_version, 0)
+        self.assertEqual(status.editor_url, "")
         self.assertIsNone(status.uptime_seconds)
         self.assertIsNone(status.wifi_dbm)
         self.assertIsNone(status.temperature_c)
@@ -282,6 +383,46 @@ class StatusReportTests(unittest.TestCase):
         )
         self.assertEqual(status.app_version, "0.4.0")
         self.assertEqual(status.contract_version, 5)
+
+    def test_an_editor_address_survives_a_report(self) -> None:
+        for url in (
+            "http://192.168.1.105:8730/",
+            "https://tablet.local:8730/",
+            "http://tablet-kitchen:8730/",
+        ):
+            with self.subTest(url=url):
+                status = panel_state.PanelStatus.from_report(
+                    {"editor_url": url}
+                )
+                self.assertEqual(status.editor_url, url)
+
+    def test_a_panel_that_serves_no_editor_reports_no_address(self) -> None:
+        """A tablet with `web_port=0`, and every client that has none."""
+        status = panel_state.PanelStatus.from_report({"version": "0.4.0"})
+        self.assertEqual(status.editor_url, "")
+
+    def test_an_address_that_could_not_be_an_editor_is_dropped(self) -> None:
+        # It becomes a link Home Assistant offers to click, on the strength
+        # of one HTTP request, so the shape is checked narrowly.
+        for url in (
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "homeassistant://navigate/lovelace",
+            "192.168.1.105:8730",
+            "http://",
+            "http://user:secret@192.168.1.105:8730/",
+            "http://192.168.1.105:8730/ and more",
+            "http://" + "a" * 300 + "/",
+            "   ",
+            8730,
+            None,
+            True,
+        ):
+            with self.subTest(url=url):
+                status = panel_state.PanelStatus.from_report(
+                    {"editor_url": url}
+                )
+                self.assertEqual(status.editor_url, "")
 
     def test_a_page_this_installation_does_not_have_is_dropped(self) -> None:
         # A newer client reporting a page Home Assistant has no option for
@@ -411,6 +552,171 @@ class PayloadTests(unittest.TestCase):
             payload["settings"][panel_state.SETTING_SCREEN_OFF], 30
         )
         self.assertEqual(payload["commands"]["display"]["state"], "off")
+
+
+class DiagnosticsReportTests(unittest.TestCase):
+    """Verify the optional diagnostics block of contract version 9.
+
+    These seven readings were ESPHome diagnostic entities until that version.
+    They now arrive in the status report, which comes from the device over
+    HTTP, so every one of them is validated here rather than trusted: a panel
+    running a broken build must not be able to put a nonsense value into a
+    Home Assistant sensor.
+    """
+
+    GOOD = {
+        "heap_free": 142336,
+        "heap_max_block": 65524,
+        "heap_min_free": 118220,
+        "heap_fragmentation": 54,
+        "psram_free": 6291456,
+        "loop_time": 38,
+        "http_ms": 210,
+        "parse_ms": 12,
+        "display_fps": 30.4,
+        "display_desyncs": 0,
+        "display_flushes": 214,
+        "display_jitter_us": 180,
+        "reset_reason": "Software reset CPU",
+    }
+
+    def _status(self, diagnostics):
+        return panel_state.PanelStatus.from_report(
+            {"panel_id": "abc", "diagnostics": diagnostics}
+        )
+
+    def test_a_good_block_is_read_whole(self) -> None:
+        status = self._status(self.GOOD)
+        self.assertEqual(status.heap_free, 142336)
+        self.assertEqual(status.heap_max_block, 65524)
+        self.assertEqual(status.heap_min_free, 118220)
+        self.assertEqual(status.heap_fragmentation, 54)
+        self.assertEqual(status.psram_free, 6291456)
+        self.assertEqual(status.loop_time, 38)
+        self.assertEqual(status.http_ms, 210)
+        self.assertEqual(status.parse_ms, 12)
+        self.assertEqual(status.display_fps, 30.4)
+        self.assertEqual(status.display_desyncs, 0)
+        self.assertEqual(status.display_flushes, 214)
+        self.assertEqual(status.display_jitter_us, 180)
+        self.assertEqual(status.reset_reason, "Software reset CPU")
+
+    def test_a_client_with_no_display_of_its_own_reports_none(self) -> None:
+        # A panel whose screen is refreshed by hardware it does not manage has
+        # nothing to say about frames, and must not be given three sensors
+        # that read zero for the life of the installation.
+        status = self._status({"heap_free": 1024})
+        self.assertIsNone(status.display_fps)
+        self.assertIsNone(status.display_desyncs)
+        self.assertIsNone(status.display_flushes)
+        self.assertIsNone(status.display_jitter_us)
+
+    def test_a_desync_count_of_zero_is_a_reading(self) -> None:
+        # Zero is the healthy answer and the point of the sensor. It must
+        # survive as 0.0 rather than falling through a truthiness test to
+        # "not reported", which would hide exactly the good news.
+        self.assertEqual(self._status({"display_desyncs": 0}).
+                         display_desyncs, 0)
+
+    def test_display_readings_past_the_hardware_are_discarded(self) -> None:
+        status = self._status(
+            dict(
+                self.GOOD,
+                display_fps=241,
+                display_desyncs=100001,
+                display_flushes=1000001,
+                display_jitter_us=1000001,
+            )
+        )
+        self.assertIsNone(status.display_fps)
+        self.assertIsNone(status.display_desyncs)
+        self.assertIsNone(status.display_flushes)
+        self.assertIsNone(status.display_jitter_us)
+
+    def test_negative_display_readings_are_discarded(self) -> None:
+        status = self._status(dict(self.GOOD, display_fps=-1,
+                                   display_jitter_us=-1))
+        self.assertIsNone(status.display_fps)
+        self.assertIsNone(status.display_jitter_us)
+
+    def test_a_report_with_no_block_reports_nothing(self) -> None:
+        """A client that cannot measure them omits the block entirely."""
+        status = panel_state.PanelStatus.from_report({"panel_id": "abc"})
+        self.assertIsNone(status.heap_free)
+        self.assertIsNone(status.loop_time)
+        self.assertEqual(status.reset_reason, "")
+
+    def test_a_block_that_is_not_an_object_is_ignored(self) -> None:
+        for value in ("", [], 5, None, True):
+            with self.subTest(value=value):
+                self.assertIsNone(self._status(value).heap_free)
+
+    def test_a_partial_block_is_accepted(self) -> None:
+        """A client sends what it can measure and omits the rest."""
+        status = self._status({"heap_free": 1024})
+        self.assertEqual(status.heap_free, 1024)
+        self.assertIsNone(status.psram_free)
+
+    def test_negative_values_are_discarded(self) -> None:
+        status = self._status(dict(self.GOOD, heap_free=-1, loop_time=-1))
+        self.assertIsNone(status.heap_free)
+        self.assertIsNone(status.loop_time)
+
+    def test_values_past_the_hardware_are_discarded(self) -> None:
+        # An ESP32-S3 cannot have 64 MiB of heap free. A report that says so
+        # is a broken client rather than a discovery.
+        status = self._status(
+            dict(self.GOOD, heap_free=99999999, psram_free=99999999999)
+        )
+        self.assertIsNone(status.heap_free)
+        self.assertIsNone(status.psram_free)
+
+    def test_fragmentation_is_a_percentage(self) -> None:
+        self.assertEqual(self._status({"heap_fragmentation": 0}).
+                         heap_fragmentation, 0)
+        self.assertEqual(self._status({"heap_fragmentation": 100}).
+                         heap_fragmentation, 100)
+        self.assertIsNone(
+            self._status({"heap_fragmentation": 101}).heap_fragmentation
+        )
+
+    def test_a_loop_time_longer_than_a_minute_is_discarded(self) -> None:
+        self.assertIsNone(self._status({"loop_time": 60001}).loop_time)
+
+    def test_values_of_the_wrong_type_are_discarded(self) -> None:
+        for value in ("142336", None, [1], {}, True):
+            with self.subTest(value=value):
+                self.assertIsNone(self._status({"heap_free": value}).heap_free)
+
+    def test_a_reset_reason_is_trimmed_and_bounded(self) -> None:
+        # It becomes the state of a sensor, and a Home Assistant state is
+        # limited to 255 characters.
+        status = self._status({"reset_reason": "  " + "x" * 200 + "  "})
+        self.assertEqual(len(status.reset_reason), 64)
+
+    def test_a_reset_reason_that_is_not_text_is_dropped(self) -> None:
+        for value in (5, None, ["reset"], True):
+            with self.subTest(value=value):
+                self.assertEqual(self._status({"reset_reason": value}).
+                                 reset_reason, "")
+
+    def test_one_bad_key_does_not_take_the_others_with_it(self) -> None:
+        status = self._status(dict(self.GOOD, heap_free="lots"))
+        self.assertIsNone(status.heap_free)
+        self.assertEqual(status.psram_free, 6291456)
+
+    def test_the_rest_of_the_report_is_unaffected(self) -> None:
+        """The block is additive: version 8 sends none and is still valid."""
+        report = {
+            "panel_id": "abc",
+            "version": "0.6.2",
+            "contract_version": 8,
+            "battery": {"available": True, "percent": 82},
+        }
+        status = panel_state.PanelStatus.from_report(report)
+        self.assertEqual(status.battery_percent, 82)
+        self.assertEqual(status.contract_version, 8)
+        self.assertIsNone(status.heap_free)
 
 
 if __name__ == "__main__":

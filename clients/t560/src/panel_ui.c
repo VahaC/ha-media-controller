@@ -1,10 +1,50 @@
 #include "panel_ui.h"
 
+#include "panel_grid.h"
+
 #include <math.h>
 
-/* The ADJUST button sits in the top-right corner of a room card and the
- * header row reserves its height, so both must use the same value. */
+/* The ADJUST control sits in the top-right corner of a room card.
+ *
+ * A card is as small as one cell — about 78 by 76 pixels on this screen — and
+ * a labelled pill does not fit in one. The control is therefore the same
+ * *hit region* at every size and only its drawing changes: a card with room
+ * gets the pill it always had, and a card without one gets a compact glyph of
+ * three slider lines in the same corner, the same size as the pill is tall.
+ * Nothing about what a tap does changes with the size of the card, which is
+ * the part a person has to be able to predict. */
 #define PANEL_ROOM_ADJUST_HEIGHT 44
+#define PANEL_ROOM_ADJUST_WIDTH 92
+#define PANEL_ROOM_ADJUST_GLYPH 36
+/* Below these the pill is dropped for the glyph: the pill plus its inset
+ * needs this much width, and a card shorter than this has nothing left for a
+ * name once the pill has taken the top of it. */
+#define PANEL_ROOM_ADJUST_PILL_MIN_WIDTH 132
+#define PANEL_ROOM_ADJUST_PILL_MIN_HEIGHT 120
+
+/* The gap between cards, in pixels. The cell size itself is derived from the
+ * work area the page is given, so the grid always fits whatever it gets and
+ * the bottom row is never cut off. */
+#define PANEL_ROOM_CARD_GAP 6
+
+/* How much body a headed reading card keeps when its name wraps onto two
+ * lines: enough for the hero value and its line. Below this the name stays
+ * on one line and is ellipsized instead. */
+#define PANEL_ROOM_NAME_MIN_BODY 48.0
+
+/* The two sizes a card icon is tinted at. The large one is what the room page
+ * always drew; the small one exists because a card may be a single cell, and
+ * scaling a pixbuf on every frame is not something this tablet can afford. */
+/* Used by everything this file draws with Cairo, from the room cards to the
+ * header indicators. */
+#define PANEL_PI 3.14159265358979323846
+
+#define PANEL_ROOM_ICON_LARGE 62
+#define PANEL_ROOM_ICON_SMALL 34
+
+/* How long a card takes to cross between off and on. Unchanged from the
+ * fixed six-tile page: the animation is what makes a tap feel answered. */
+#define PANEL_ROOM_ANIMATION_US 180000.0
 
 /* The side of the artwork the modern skin draws. Album art is scaled to it
  * once, when it arrives. */
@@ -132,19 +172,31 @@ struct _PanelUi {
     GtkWidget *playlist_list;
     gboolean changing_list_selection;
     GPtrArray *navigation_buttons;
-    GtkWidget *room_buttons[PANEL_ROOM_MAX];
-    GtkWidget *room_adjust_buttons[PANEL_ROOM_MAX];
-    GtkWidget *room_icons[PANEL_ROOM_MAX];
-    GtkWidget *room_states[PANEL_ROOM_MAX];
-    gboolean room_active[PANEL_ROOM_MAX];
-    gdouble room_active_mix[PANEL_ROOM_MAX];
-    gdouble room_animation_from[PANEL_ROOM_MAX];
-    gdouble room_animation_to[PANEL_ROOM_MAX];
-    gint64 room_animation_start_us[PANEL_ROOM_MAX];
-    guint room_animation_tick[PANEL_ROOM_MAX];
-    GdkPixbuf *room_icon_source[PANEL_ROOM_MAX];
-    GdkPixbuf *room_icon_off[PANEL_ROOM_MAX];
-    GdkPixbuf *room_icon_on[PANEL_ROOM_MAX];
+    /* The room page is one drawing area, not a widget per card.
+     *
+     * A registry of a hundred elements would otherwise be a hundred GtkButton
+     * trees, each with its own style context, its own allocation and its own
+     * invalidation, on an ARMv7 running a software renderer. It is the same
+     * choice the cassette bay already makes, for the same reason: one draw
+     * handler that repaints the rectangles that actually changed. */
+    GtkWidget *room_area;
+    /* The arrangement, owned. Cards are built from it and from the registry
+     * every time either one changes; there is no fixed number of them. */
+    PanelGrid *room_grid;
+    /* PanelRoomCard*, owned, in the order the grid lists them. */
+    GPtrArray *room_cards;
+    /* Icon artwork by name, tinted for the current skin and shared by every
+     * card that names it. A skin change re-tints one image per distinct icon
+     * rather than one per card. */
+    GHashTable *room_icon_cache;
+    /* One tick callback for the whole page while any card is animating. */
+    guint room_animation_tick;
+    /* The card a finger is currently down on, and whether it went down on
+     * that card's ADJUST corner. -1 for neither. */
+    gint room_pressed_index;
+    gboolean room_pressed_adjust;
+    /* Where the editor can be reached, drawn on an empty page. */
+    gchar *room_editor_hint;
     GtkWidget *room_sheet;
     GtkWidget *room_sheet_title;
     GtkWidget *room_brightness_box;
@@ -153,24 +205,133 @@ struct _PanelUi {
     GtkWidget *room_temperature_box;
     GtkWidget *room_temperature_scale;
     GtkWidget *room_temperature_value;
+    /* The thermostat setpoint. It is a third control on the same sheet
+     * rather than a sheet of its own: a climate card wants exactly what a
+     * dimmable light wants — a tap that toggles and one value to drag — and
+     * a second sheet would be a second thing to learn for the same gesture. */
+    GtkWidget *room_setpoint_box;
+    GtkWidget *room_setpoint_scale;
+    GtkWidget *room_setpoint_value;
+    /* A cover. The percentage is a fourth slider on the same sheet, and STOP
+     * is the one button any of this needed: a blind travels for seconds and
+     * is stopped half way on purpose, which no slider can express. */
+    GtkWidget *room_position_box;
+    GtkWidget *room_position_scale;
+    GtkWidget *room_position_value;
+    GtkWidget *room_stop_button;
+    /* A fan. The speed is another slider on the same sheet, exactly as a
+     * cover's position is: a fan card wants what a dimmable light wants, a
+     * tap that toggles and one value to drag. A fan needs no STOP -- there
+     * is nothing it does over seconds that a person stops half way. */
+    GtkWidget *room_percentage_box;
+    GtkWidget *room_percentage_scale;
+    GtkWidget *room_percentage_value;
     gint room_adjust_index;
-    gint room_brightness[PANEL_ROOM_MAX];
-    gint room_temperature[PANEL_ROOM_MAX];
-    gint room_temperature_min[PANEL_ROOM_MAX];
-    gint room_temperature_max[PANEL_ROOM_MAX];
     gboolean changing_room_adjustment;
     guint brightness_debounce_source;
     guint temperature_debounce_source;
+    guint setpoint_debounce_source;
+    guint position_debounce_source;
+    guint percentage_debounce_source;
     gint pending_brightness_index;
     gint pending_brightness;
     gint pending_temperature_index;
     gint pending_temperature;
+    gint pending_setpoint_index;
+    gdouble pending_setpoint;
+    gint pending_position_index;
+    gint pending_position;
+    gint pending_percentage_index;
+    gint pending_percentage;
 };
+
+/* One card on the room page. It knows its own identity, where it sits in
+ * cells, where that lands in pixels, and everything about the entity behind
+ * it that the page draws. Nothing here is indexed by a compile-time constant:
+ * the array of these is as long as the grid says. */
+typedef struct {
+    gchar *rid;
+    /* The registry element this card acts on, borrowed from the config
+     * layout, or NULL when the registry no longer carries its rid. Such a
+     * card is drawn as unassigned rather than dropped: the registry is empty
+     * while Home Assistant is unreachable, and a card removed on that basis
+     * would be gone for good at the next save. */
+    const PanelEntity *entity;
+    guint column;
+    guint row;
+    guint columns;
+    guint rows;
+    /* Recomputed from the allocation, never stored in the layout file. */
+    GdkRectangle bounds;
+    gboolean active;
+    gboolean state_known;
+    gdouble active_mix;
+    gdouble animation_from;
+    gdouble animation_to;
+    gint64 animation_start_us;
+    gboolean animating;
+    gint brightness;
+    gint temperature;
+    gint temperature_min;
+    gint temperature_max;
+    /* A thermostat card. `setpoint` is what it is set to and `ambient` what
+     * the room actually is; both are NAN until Home Assistant has answered
+     * once, and a card draws only the ones it has. The bounds come from the
+     * registry element rather than from the poll, because they are a
+     * capability and not a state. */
+    gdouble setpoint;
+    gdouble ambient;
+    /* How far open a cover is, 0 to 100, or -1 while Home Assistant has
+     * reported no position — either because it has not answered yet or
+     * because this cover has none to report. */
+    gint position;
+    /* How fast a fan is running, 0 to 100, or -1 while Home Assistant has
+     * reported no speed — it has not answered yet, this fan has one speed,
+     * or it is off. */
+    gint fan_percentage;
+    /* A weather block. The condition is owned and NULL while unknown; the
+     * temperature is NAN and the humidity is -1 while unknown. It is a
+     * reading rather than a control: a tap on it acts on nothing. */
+    gchar *weather_condition;
+    gdouble weather_temperature;
+    gint weather_humidity;
+    /* A sensor block. Both are owned and NULL while unknown. It is a
+     * reading rather than a control, exactly like a weather block. */
+    gchar *sensor_value;
+    gchar *sensor_unit;
+    /* The daily forecast, and when it was fetched. Empty until Home Assistant
+     * has answered a forecast request once; drawn only where the card is
+     * large enough for a row. */
+    PanelWeatherDay forecast[PANEL_WEATHER_FORECAST_MAX];
+    guint forecast_count;
+    gint64 forecast_at;
+    /* The colour the user chose for this card, and whether they chose one. */
+    guint accent;
+    gboolean has_accent;
+    /* Interned; points into the icon table or the card's own override. */
+    gchar *icon;
+} PanelRoomCard;
+
+/* One icon, at the two sizes a card may need. Nothing here is coloured.
+ *
+ * The artwork is painted through Cairo as a mask, so the colour is chosen at
+ * draw time and costs nothing: a skin change re-colours every card without
+ * touching a pixbuf, and a card the user gave its own colour is drawn in that
+ * colour without a private copy of the image. Two sizes are kept because a
+ * card may be a single cell, and scaling a pixbuf on every frame is not
+ * something this tablet can afford. */
+typedef struct {
+    GdkPixbuf *large;
+    GdkPixbuf *small;
+} PanelIconSet;
 
 static void rounded_rectangle(cairo_t *cr, gdouble x, gdouble y, gdouble width,
                               gdouble height, gdouble radius);
 static void set_source_color(cairo_t *cr, guint color, gdouble alpha);
 static void refresh_room_icons(PanelUi *ui);
+static void room_cards_rebuild(PanelUi *ui);
+static void room_cards_allocate(PanelUi *ui);
+static void open_room_sheet(PanelUi *ui, gint index);
 static void deck_update_animation(PanelUi *ui);
 static cairo_pattern_t *skin_texture_pattern(PanelPlayerSkin skin);
 static void paint_dithered_gradient(cairo_t *cr, gdouble x, gdouble y,
@@ -322,72 +483,182 @@ static GtkWidget *new_icon(const gchar *name, gint pixel_size)
     return icon;
 }
 
-static GdkPixbuf *tint_icon(GdkPixbuf *source, guint color)
-{
-    GdkPixbuf *result = gdk_pixbuf_copy(source);
-    guchar *pixels = gdk_pixbuf_get_pixels(result);
-    gint width = gdk_pixbuf_get_width(result);
-    gint height = gdk_pixbuf_get_height(result);
-    gint rowstride = gdk_pixbuf_get_rowstride(result);
-    gint channels = gdk_pixbuf_get_n_channels(result);
 
-    for (gint y = 0; y < height; y++) {
-        guchar *row = pixels + y * rowstride;
-        for (gint x = 0; x < width; x++) {
-            guchar *pixel = row + x * channels;
-            pixel[0] = (guchar)((color >> 16) & 0xffU);
-            pixel[1] = (guchar)((color >> 8) & 0xffU);
-            pixel[2] = (guchar)(color & 0xffU);
-        }
+
+/* The artwork this build carries, and the name each piece answers to in a
+ * layout file. The set is deliberately small: it is what the editor offers,
+ * and a card that names something else falls back to its domain's default
+ * rather than drawing nothing. */
+static const struct {
+    const gchar *name;
+    const gchar *resource;
+} PANEL_ROOM_ICONS[] = {
+    {"light-1", "/com/vahac/t560/icons/light-1.png"},
+    {"light-2", "/com/vahac/t560/icons/light-2.png"},
+    {"desk-lamp", "/com/vahac/t560/icons/desk-lamp.png"},
+    {"desk-led-strip", "/com/vahac/t560/icons/desk-led-strip.png"},
+    {"fan", "/com/vahac/t560/icons/fan.png"},
+    {"ac", "/com/vahac/t560/icons/ac.png"},
+    {"blind", "/com/vahac/t560/icons/blind.png"},
+    {"weather", "/com/vahac/t560/icons/weather.png"}
+};
+
+static const gchar *icon_resource(const gchar *name)
+{
+    for (guint i = 0; i < G_N_ELEMENTS(PANEL_ROOM_ICONS); i++) {
+        if (g_strcmp0(PANEL_ROOM_ICONS[i].name, name) == 0)
+            return PANEL_ROOM_ICONS[i].resource;
     }
-    return result;
+    return NULL;
 }
 
-/* A tile icon is the same artwork in two colours, and the skin decides which
- * two. Re-tinting is a pass over six 62x62 images, so it is done when the skin
- * changes rather than kept as four pixbufs per tile for the life of the
- * process. */
-static void refresh_room_icons(PanelUi *ui)
+/* What a card draws when the user has chosen no icon for it. The registry
+ * carries the domain precisely so that a client can pick a card without
+ * parsing an entity ID. */
+static const gchar *icon_for_domain(const gchar *domain)
 {
-    const PanelSkinPalette *colors = palette(ui);
-
-    for (guint i = 0; i < PANEL_ROOM_MAX; i++) {
-        if (ui->room_icon_source[i] == NULL)
-            continue;
-        g_clear_object(&ui->room_icon_off[i]);
-        g_clear_object(&ui->room_icon_on[i]);
-        ui->room_icon_off[i] = tint_icon(ui->room_icon_source[i],
-                                         colors->icon_off);
-        ui->room_icon_on[i] = tint_icon(ui->room_icon_source[i],
-                                        colors->icon_on);
-        if (ui->room_icons[i] != NULL) {
-            gtk_image_set_from_pixbuf(
-                GTK_IMAGE(ui->room_icons[i]),
-                ui->room_active[i] ? ui->room_icon_on[i]
-                                   : ui->room_icon_off[i]);
-        }
-    }
+    if (g_strcmp0(domain, "light") == 0)
+        return "light-1";
+    if (g_strcmp0(domain, "switch") == 0)
+        return "fan";
+    /* The air-conditioner picture is the closest thing this build carries to
+     * a thermostat, and a person can still choose one of the others for a
+     * card in the editor. */
+    if (g_strcmp0(domain, "climate") == 0)
+        return "ac";
+    if (g_strcmp0(domain, "cover") == 0)
+        return "blind";
+    if (g_strcmp0(domain, "weather") == 0)
+        return "weather";
+    /* A sensor block draws its value as type rather than artwork, so it
+     * names no icon: icon_set() finds nothing and the card draws none. */
+    if (g_strcmp0(domain, "sensor") == 0)
+        return "sensor";
+    return "light-2";
 }
 
-static GtkWidget *new_room_icon(PanelUi *ui, guint index,
-                                const gchar *resource_path)
+static void icon_set_free(gpointer data)
 {
+    PanelIconSet *icons = data;
+
+    g_clear_object(&icons->large);
+    g_clear_object(&icons->small);
+    g_free(icons);
+}
+
+/* Loads one piece of artwork once and keeps it for the life of the process.
+ * Cards share the entry, so a page of a hundred cards naming three icons
+ * holds three of these and not a hundred. */
+static const PanelIconSet *icon_set(PanelUi *ui, const gchar *name)
+{
+    if (name == NULL)
+        return NULL;
+
+    PanelIconSet *icons = g_hash_table_lookup(ui->room_icon_cache, name);
+    if (icons != NULL)
+        return icons;
+
+    const gchar *resource = icon_resource(name);
+    if (resource == NULL)
+        return NULL;
+
     GError *error = NULL;
-    const PanelSkinPalette *colors = palette(ui);
-    GdkPixbuf *source = gdk_pixbuf_new_from_resource_at_scale(
-        resource_path, 62, 62, TRUE, &error);
-
-    if (source == NULL) {
-        g_warning("Could not load room icon %s: %s", resource_path,
+    GdkPixbuf *large = gdk_pixbuf_new_from_resource_at_scale(
+        resource, PANEL_ROOM_ICON_LARGE, PANEL_ROOM_ICON_LARGE, TRUE, &error);
+    if (large == NULL) {
+        g_warning("Could not load room icon %s: %s", resource,
                   error != NULL ? error->message : "unknown error");
         g_clear_error(&error);
-        return new_icon("image-missing-symbolic", 48);
+        return NULL;
     }
 
-    ui->room_icon_source[index] = source;
-    ui->room_icon_off[index] = tint_icon(source, colors->icon_off);
-    ui->room_icon_on[index] = tint_icon(source, colors->icon_on);
-    return gtk_image_new_from_pixbuf(ui->room_icon_off[index]);
+    icons = g_new0(PanelIconSet, 1);
+    icons->large = large;
+    icons->small = gdk_pixbuf_scale_simple(large, PANEL_ROOM_ICON_SMALL,
+                                           PANEL_ROOM_ICON_SMALL,
+                                           GDK_INTERP_BILINEAR);
+    g_hash_table_insert(ui->room_icon_cache, g_strdup(name), icons);
+    return icons;
+}
+
+/* A skin change re-colours the room page without touching the artwork: the
+ * colour is decided per draw, so there is nothing to re-tint. */
+static void refresh_room_icons(PanelUi *ui)
+{
+    if (ui->room_area != NULL)
+        gtk_widget_queue_draw(ui->room_area);
+}
+
+typedef struct {
+    gchar *id;
+    GBytes *png;
+    GHashTable *cache;
+    GtkWidget *area;
+} CardIconDecode;
+
+static void card_icon_decode_free(gpointer data)
+{
+    CardIconDecode *decode = data;
+    g_free(decode->id);
+    g_bytes_unref(decode->png);
+    g_hash_table_unref(decode->cache);
+    g_clear_object(&decode->area);
+    g_free(decode);
+}
+
+static void card_icon_decode_task(GTask *task, gpointer source,
+                                  gpointer task_data, GCancellable *cancellable)
+{
+    (void)source;
+    CardIconDecode *decode = task_data;
+    GInputStream *stream = g_memory_input_stream_new_from_bytes(decode->png);
+    GError *error = NULL;
+    GdkPixbuf *large = gdk_pixbuf_new_from_stream_at_scale(stream,
+        PANEL_ROOM_ICON_LARGE, PANEL_ROOM_ICON_LARGE, TRUE, cancellable, &error);
+    g_object_unref(stream);
+    if (large == NULL) {
+        g_task_return_error(task, error);
+        return;
+    }
+    PanelIconSet *icons = g_new0(PanelIconSet, 1);
+    icons->large = large;
+    icons->small = gdk_pixbuf_scale_simple(large, PANEL_ROOM_ICON_SMALL,
+        PANEL_ROOM_ICON_SMALL, GDK_INTERP_BILINEAR);
+    g_task_return_pointer(task, icons, icon_set_free);
+}
+
+static void card_icon_decoded(GObject *source, GAsyncResult *result,
+                              gpointer user_data)
+{
+    (void)source;
+    (void)user_data;
+    GTask *task = G_TASK(result);
+    CardIconDecode *decode = g_task_get_task_data(task);
+    GError *error = NULL;
+    PanelIconSet *icons = g_task_propagate_pointer(task, &error);
+    if (icons != NULL) {
+        g_hash_table_replace(decode->cache, g_strdup(decode->id), icons);
+        if (decode->area != NULL)
+            gtk_widget_queue_draw(decode->area);
+    } else {
+        g_warning("Could not decode card icon %s: %s", decode->id, error->message);
+        g_clear_error(&error);
+    }
+}
+
+void panel_ui_store_card_icon(PanelUi *ui, const gchar *id, GBytes *png)
+{
+    CardIconDecode *decode = g_new0(CardIconDecode, 1);
+    decode->id = g_strdup(id);
+    decode->png = g_bytes_ref(png);
+    /* The task owns these references, so UI teardown cannot invalidate it. */
+    decode->cache = g_hash_table_ref(ui->room_icon_cache);
+    decode->area = ui->room_area != NULL ? g_object_ref(ui->room_area) : NULL;
+    GTask *task = g_task_new(NULL, NULL, card_icon_decoded, NULL);
+    g_task_set_priority(task, G_PRIORITY_DEFAULT_IDLE);
+    g_task_set_task_data(task, decode, card_icon_decode_free);
+    g_task_run_in_thread(task, card_icon_decode_task);
+    g_object_unref(task);
 }
 
 static GtkWidget *new_icon_button(const gchar *icon_name, const gchar *text,
@@ -447,11 +718,307 @@ static void repeat_clicked(GtkButton *button, gpointer user_data)
     emit_event(user_data, PANEL_UI_CYCLE_REPEAT, NULL, -1);
 }
 
-static void room_clicked(GtkButton *button, gpointer user_data)
+/* The card at a point, or -1. Cards never overlap — the layout reader drops
+ * one that would — so the first hit is the only hit. */
+static gint room_card_at(PanelUi *ui, gdouble x, gdouble y)
 {
-    emit_event(user_data, PANEL_UI_TOGGLE_ROOM, NULL,
-               GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button),
-                                                 "room-index")));
+    for (guint i = 0; i < ui->room_cards->len; i++) {
+        const PanelRoomCard *card = g_ptr_array_index(ui->room_cards, i);
+        if (x >= card->bounds.x && x < card->bounds.x + card->bounds.width &&
+            y >= card->bounds.y && y < card->bounds.y + card->bounds.height) {
+            return (gint)i;
+        }
+    }
+    return -1;
+}
+
+/* Whether the ADJUST corner has anything to open. It is one question for
+ * every card type on purpose: a dimmable light, a colour-temperature light
+ * and a thermostat all want the same gesture — a tap that toggles and one
+ * value to drag — and the sheet shows whichever of the three controls the
+ * element actually has. */
+static gboolean card_is_adjustable(const PanelRoomCard *card)
+{
+    return card->entity != NULL &&
+           (card->entity->brightness || card->entity->color_temperature ||
+            card->entity->target_temperature || card->entity->position ||
+            card->entity->stoppable || card->entity->percentage);
+}
+
+/* A temperature as a card and a sheet write one: no unit letter, because the
+ * payload names none, and one decimal only when there is one to show. */
+static gchar *format_temperature(gdouble value)
+{
+    if (fabs(value - round(value)) < 0.05)
+        return g_strdup_printf("%.0f°", round(value));
+    return g_strdup_printf("%.1f°", value);
+}
+
+/* Whether this card is a weather block rather than a control. It never
+ * toggles, never adjusts, and never shows a pressed state: a tap on it acts
+ * on nothing. */
+static gboolean card_is_weather(const PanelRoomCard *card)
+{
+    return card->entity != NULL &&
+           g_strcmp0(card->entity->domain, "weather") == 0;
+}
+
+/* Whether this card is a sensor block rather than a control. Exactly the
+ * same contract as a weather block: a reading, never a button. */
+static gboolean card_is_sensor(const PanelRoomCard *card)
+{
+    return card->entity != NULL &&
+           g_strcmp0(card->entity->domain, "sensor") == 0;
+}
+
+/* Whether this card is any reading rather than a control. */
+static gboolean card_is_reading(const PanelRoomCard *card)
+{
+    return card_is_weather(card) || card_is_sensor(card);
+}
+
+/* A Home Assistant weather state ("sunny", "partlycloudy", "clear-night")
+ * as a card writes it ("Sunny", "Partlycloudy", "Clear night"). The payload
+ * names no vocabulary beyond the state itself, so separators become spaces
+ * and each word is capitalised; anything unknown is still drawn rather than
+ * dropped. */
+static gchar *humanize_weather_condition(const gchar *condition)
+{
+    if (condition == NULL || *condition == '\0')
+        return NULL;
+
+    GString *out = g_string_new(NULL);
+    gboolean capitalize = TRUE;
+    const gchar *p = condition;
+    while (*p != '\0') {
+        gunichar c = g_utf8_get_char(p);
+        if (c == (gunichar)'_' || c == (gunichar)'-' || c == (gunichar)' ') {
+            g_string_append_c(out, ' ');
+            capitalize = TRUE;
+        } else if (capitalize) {
+            g_string_append_unichar(out, g_unichar_toupper(c));
+            capitalize = FALSE;
+        } else {
+            g_string_append_unichar(out, c);
+        }
+        p = g_utf8_next_char(p);
+    }
+    return g_string_free(out, FALSE);
+}
+
+/* What the panel calls each Home Assistant weather state, and which glyph
+ * goes with it. The states are a closed vocabulary ("partlycloudy" is one
+ * word), so a table says it right where capitalising the raw state says
+ * "Partlycloudy". Anything unlisted falls back to the humanised state with
+ * a plain cloud. */
+typedef enum {
+    WEATHER_SUN,
+    WEATHER_MOON,
+    WEATHER_PARTLY,
+    WEATHER_CLOUD,
+    WEATHER_FOG,
+    WEATHER_RAIN,
+    WEATHER_POUR,
+    WEATHER_STORM,
+    WEATHER_SNOW,
+    WEATHER_SLEET,
+    WEATHER_HAIL,
+    WEATHER_WIND
+} WeatherGlyph;
+
+static const struct {
+    const gchar *state;
+    const gchar *label;
+    WeatherGlyph glyph;
+} WEATHER_CONDITIONS[] = {
+    {"clear-night", "Clear night", WEATHER_MOON},
+    {"cloudy", "Cloudy", WEATHER_CLOUD},
+    {"fog", "Fog", WEATHER_FOG},
+    {"hail", "Hail", WEATHER_HAIL},
+    {"lightning", "Thunderstorm", WEATHER_STORM},
+    {"lightning-rainy", "Thunderstorm", WEATHER_STORM},
+    {"partlycloudy", "Partly cloudy", WEATHER_PARTLY},
+    {"pouring", "Pouring rain", WEATHER_POUR},
+    {"rainy", "Rain", WEATHER_RAIN},
+    {"snowy", "Snow", WEATHER_SNOW},
+    {"snowy-rainy", "Sleet", WEATHER_SLEET},
+    {"sunny", "Sunny", WEATHER_SUN},
+    {"windy", "Windy", WEATHER_WIND},
+    {"windy-variant", "Windy", WEATHER_PARTLY},
+    {"exceptional", "Exceptional", WEATHER_CLOUD},
+};
+
+/* The label and glyph for a weather state. The label is newly allocated;
+ * the glyph answers by value. */
+static void weather_condition_info(const gchar *condition, gchar **label,
+                                   WeatherGlyph *glyph)
+{
+    if (condition != NULL) {
+        for (guint i = 0; i < G_N_ELEMENTS(WEATHER_CONDITIONS); i++) {
+            if (g_strcmp0(condition, WEATHER_CONDITIONS[i].state) == 0) {
+                *label = g_strdup(WEATHER_CONDITIONS[i].label);
+                *glyph = WEATHER_CONDITIONS[i].glyph;
+                return;
+            }
+        }
+    }
+    *label = humanize_weather_condition(condition);
+    *glyph = WEATHER_CLOUD;
+}
+
+static void weather_circle(cairo_t *cr, gdouble cx, gdouble cy, gdouble radius)
+{
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, cx, cy, radius, 0.0, 2.0 * PANEL_PI);
+}
+
+static void weather_line(cairo_t *cr, gdouble x1, gdouble y1, gdouble x2,
+                         gdouble y2, gdouble width)
+{
+    cairo_set_line_width(cr, width);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_move_to(cr, x1, y1);
+    cairo_line_to(cr, x2, y2);
+    cairo_stroke(cr);
+}
+
+/* A cloud of three puffs on a flat base, centred at (cx, cy) and spanning
+ * about s by s*0.7. Filled, in the current source colour. */
+static void weather_cloud(cairo_t *cr, gdouble cx, gdouble cy, gdouble s)
+{
+    gdouble x0 = cx - s / 2.0;
+    gdouble y0 = cy - s * 0.35;
+
+    cairo_new_sub_path(cr);
+    cairo_rectangle(cr, x0 + s * 0.18, y0 + s * 0.32, s * 0.64, s * 0.30);
+    weather_circle(cr, x0 + s * 0.30, y0 + s * 0.32, s * 0.185);
+    weather_circle(cr, x0 + s * 0.52, y0 + s * 0.22, s * 0.24);
+    weather_circle(cr, x0 + s * 0.72, y0 + s * 0.34, s * 0.17);
+    cairo_fill(cr);
+}
+
+/* One condition as a vector glyph, centred at (cx, cy) in a box of side s.
+ * Drawn, not loaded: a card needs the glyph at whatever size its layout
+ * leaves, and a scaled pixbuf is exactly what this tablet cannot afford. */
+static void draw_weather_glyph(cairo_t *cr, WeatherGlyph glyph, gdouble cx,
+                               gdouble cy, gdouble s, guint color,
+                               gdouble alpha)
+{
+    gdouble sun_r = s * 0.16;
+
+    set_source_color(cr, color, alpha);
+    switch (glyph) {
+    case WEATHER_SUN:
+        weather_circle(cr, cx, cy, sun_r);
+        cairo_fill(cr);
+        for (gint i = 0; i < 8; i++) {
+            gdouble angle = i * PANEL_PI / 4.0;
+            gdouble dx = cos(angle);
+            gdouble dy = sin(angle);
+            weather_line(cr, cx + dx * sun_r * 1.45, cy + dy * sun_r * 1.45,
+                         cx + dx * sun_r * 2.0, cy + dy * sun_r * 2.0,
+                         MAX(1.5, s * 0.035));
+        }
+        break;
+    case WEATHER_MOON:
+        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, cx, cy, s * 0.22, 0.0, 2.0 * PANEL_PI);
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, cx + s * 0.10, cy - s * 0.06, s * 0.19, 0.0,
+                  2.0 * PANEL_PI);
+        cairo_fill(cr);
+        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+        break;
+    case WEATHER_PARTLY:
+        weather_circle(cr, cx - s * 0.14, cy - s * 0.14, sun_r);
+        cairo_fill(cr);
+        weather_cloud(cr, cx + s * 0.08, cy + s * 0.10, s * 0.72);
+        break;
+    case WEATHER_CLOUD:
+        weather_cloud(cr, cx, cy, s);
+        break;
+    case WEATHER_FOG:
+        weather_cloud(cr, cx, cy - s * 0.10, s * 0.72);
+        for (gint i = 0; i < 3; i++) {
+            gdouble y = cy + s * (0.12 + i * 0.11);
+            weather_line(cr, cx - s * 0.30, y, cx + s * 0.30, y,
+                         MAX(1.5, s * 0.035));
+        }
+        break;
+    case WEATHER_RAIN:
+    case WEATHER_POUR: {
+        gint drops = glyph == WEATHER_RAIN ? 3 : 5;
+        weather_cloud(cr, cx, cy - s * 0.12, s * 0.72);
+        for (gint i = 0; i < drops; i++) {
+            gdouble x = cx - s * 0.26 + i * (s * 0.52 / (drops - 1));
+            weather_line(cr, x + s * 0.04, cy + s * 0.12, x - s * 0.04,
+                         cy + s * 0.30, MAX(1.5, s * 0.04));
+        }
+        break;
+    }
+    case WEATHER_STORM:
+        weather_cloud(cr, cx, cy - s * 0.12, s * 0.72);
+        cairo_new_sub_path(cr);
+        cairo_move_to(cr, cx + s * 0.06, cy - s * 0.02);
+        cairo_line_to(cr, cx - s * 0.08, cy + s * 0.20);
+        cairo_line_to(cr, cx + s * 0.00, cy + s * 0.20);
+        cairo_line_to(cr, cx - s * 0.06, cy + s * 0.36);
+        cairo_line_to(cr, cx + s * 0.12, cy + s * 0.10);
+        cairo_line_to(cr, cx + s * 0.03, cy + s * 0.10);
+        cairo_close_path(cr);
+        cairo_fill(cr);
+        break;
+    case WEATHER_SNOW:
+    case WEATHER_SLEET:
+    case WEATHER_HAIL: {
+        gint flakes = glyph == WEATHER_SNOW ? 3 : 4;
+        weather_cloud(cr, cx, cy - s * 0.12, s * 0.72);
+        for (gint i = 0; i < flakes; i++) {
+            gdouble x = cx - s * 0.22 + i * (s * 0.44 / (flakes - 1));
+            gdouble y = cy + s * (0.16 + (i % 2) * 0.09);
+            if (glyph == WEATHER_HAIL) {
+                weather_circle(cr, x, y, MAX(1.2, s * 0.028));
+                cairo_fill(cr);
+            } else {
+                gdouble r = MAX(1.2, s * 0.045);
+                weather_line(cr, x - r, y, x + r, y, MAX(1.2, s * 0.02));
+                weather_line(cr, x, y - r, x, y + r, MAX(1.2, s * 0.02));
+                if (glyph == WEATHER_SLEET)
+                    weather_line(cr, x + s * 0.03, y + s * 0.10,
+                                 x - s * 0.01, y + s * 0.20,
+                                 MAX(1.2, s * 0.02));
+            }
+        }
+        break;
+    }
+    case WEATHER_WIND:
+        weather_cloud(cr, cx - s * 0.05, cy - s * 0.16, s * 0.60);
+        weather_line(cr, cx - s * 0.34, cy + s * 0.08, cx + s * 0.30,
+                     cy + s * 0.08, MAX(1.5, s * 0.04));
+        weather_line(cr, cx - s * 0.34, cy + s * 0.22, cx + s * 0.16,
+                     cy + s * 0.22, MAX(1.5, s * 0.04));
+        break;
+    }
+}
+
+/* The ADJUST hit region: the top-right corner, the same size whatever the
+ * card is drawn like. See PANEL_ROOM_ADJUST_HEIGHT above for why the drawing
+ * changes with the size and the target does not. */
+static void card_adjust_region(const PanelRoomCard *card, GdkRectangle *out)
+{
+    gboolean pill = card->bounds.width >= PANEL_ROOM_ADJUST_PILL_MIN_WIDTH &&
+                    card->bounds.height >= PANEL_ROOM_ADJUST_PILL_MIN_HEIGHT;
+    gint width = pill ? PANEL_ROOM_ADJUST_WIDTH : PANEL_ROOM_ADJUST_GLYPH;
+    gint height = pill ? PANEL_ROOM_ADJUST_HEIGHT : PANEL_ROOM_ADJUST_GLYPH;
+    gint inset = pill ? 14 : 6;
+
+    out->width = MIN(width, card->bounds.width);
+    out->height = MIN(height, card->bounds.height);
+    out->x = card->bounds.x + card->bounds.width - out->width - inset;
+    out->y = card->bounds.y + inset;
+    if (out->x < card->bounds.x)
+        out->x = card->bounds.x;
 }
 
 static gboolean emit_brightness_change(gpointer user_data)
@@ -476,6 +1043,123 @@ static gboolean emit_temperature_change(gpointer user_data)
                ui->pending_temperature_index);
     g_free(value);
     return G_SOURCE_REMOVE;
+}
+
+static gboolean emit_setpoint_change(gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    /* Sent with one decimal because a step of 0.5 is ordinary. The locale is
+     * deliberately not involved: this becomes a JSON number. */
+    gchar value[G_ASCII_DTOSTR_BUF_SIZE];
+
+    g_ascii_formatd(value, sizeof(value), "%.1f", ui->pending_setpoint);
+    ui->setpoint_debounce_source = 0;
+    emit_event(ui, PANEL_UI_SET_ROOM_TARGET_TEMPERATURE, value,
+               ui->pending_setpoint_index);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean emit_position_change(gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    gchar *value = g_strdup_printf("%d", ui->pending_position);
+
+    ui->position_debounce_source = 0;
+    emit_event(ui, PANEL_UI_SET_ROOM_POSITION, value,
+               ui->pending_position_index);
+    g_free(value);
+    return G_SOURCE_REMOVE;
+}
+
+static void room_position_changed(GtkRange *range, gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    gint value = (gint)gtk_range_get_value(range);
+    gchar *text = g_strdup_printf("%d%%", value);
+
+    gtk_label_set_text(GTK_LABEL(ui->room_position_value), text);
+    g_free(text);
+    if (ui->changing_room_adjustment || ui->room_adjust_index < 0)
+        return;
+
+    ui->pending_position_index = ui->room_adjust_index;
+    ui->pending_position = value;
+    if (ui->position_debounce_source != 0)
+        g_source_remove(ui->position_debounce_source);
+    ui->position_debounce_source = g_timeout_add_full(
+        G_PRIORITY_DEFAULT_IDLE, 350, emit_position_change, ui, NULL);
+}
+
+static gboolean emit_percentage_change(gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    gchar *value = g_strdup_printf("%d", ui->pending_percentage);
+
+    ui->percentage_debounce_source = 0;
+    emit_event(ui, PANEL_UI_SET_ROOM_PERCENTAGE, value,
+               ui->pending_percentage_index);
+    g_free(value);
+    return G_SOURCE_REMOVE;
+}
+
+/* A fan's speed. Debounced exactly as the cover position is: the slider
+ * moves under the finger and the value is sent once it settles, so a drag
+ * across the track is one `fan.set_percentage` and not thirty. */
+static void room_percentage_changed(GtkRange *range, gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    gint value = (gint)gtk_range_get_value(range);
+    gchar *text = g_strdup_printf("%d%%", value);
+
+    gtk_label_set_text(GTK_LABEL(ui->room_percentage_value), text);
+    g_free(text);
+    if (ui->changing_room_adjustment || ui->room_adjust_index < 0)
+        return;
+
+    ui->pending_percentage_index = ui->room_adjust_index;
+    ui->pending_percentage = value;
+    if (ui->percentage_debounce_source != 0)
+        g_source_remove(ui->percentage_debounce_source);
+    ui->percentage_debounce_source = g_timeout_add_full(
+        G_PRIORITY_DEFAULT_IDLE, 350, emit_percentage_change, ui, NULL);
+}
+
+/* STOP is not debounced and carries no value: it is the one control on this
+ * sheet that has to reach Home Assistant the instant it is pressed, because
+ * what it is for is a blind that is moving right now. */
+static void room_stop_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    PanelUi *ui = user_data;
+
+    if (ui->room_adjust_index < 0)
+        return;
+    if (ui->position_debounce_source != 0) {
+        /* A drag that has not been sent yet is abandoned rather than sent
+         * after the stop: the finger has since asked for the opposite. */
+        g_source_remove(ui->position_debounce_source);
+        ui->position_debounce_source = 0;
+    }
+    emit_event(ui, PANEL_UI_STOP_ROOM, NULL, ui->room_adjust_index);
+}
+
+static void room_setpoint_changed(GtkRange *range, gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    gdouble value = gtk_range_get_value(range);
+    gchar *text = format_temperature(value);
+
+    gtk_label_set_text(GTK_LABEL(ui->room_setpoint_value), text);
+    g_free(text);
+    if (ui->changing_room_adjustment || ui->room_adjust_index < 0)
+        return;
+
+    ui->pending_setpoint_index = ui->room_adjust_index;
+    ui->pending_setpoint = value;
+    if (ui->setpoint_debounce_source != 0)
+        g_source_remove(ui->setpoint_debounce_source);
+    ui->setpoint_debounce_source = g_timeout_add_full(
+        G_PRIORITY_DEFAULT_IDLE, 350, emit_setpoint_change, ui, NULL);
 }
 
 static void room_brightness_changed(GtkRange *range, gpointer user_data)
@@ -523,34 +1207,69 @@ static void close_room_sheet(GtkButton *button, gpointer user_data)
     gtk_revealer_set_reveal_child(GTK_REVEALER(ui->room_sheet), FALSE);
 }
 
-static void room_adjust_clicked(GtkButton *button, gpointer user_data)
+/* The sheet shows the controls this element actually has and hides the rest,
+ * so one sheet serves a dimmable light, a colour-temperature light and a
+ * thermostat without any of them being offered a control that would do
+ * nothing. */
+static void open_room_sheet(PanelUi *ui, gint index)
 {
-    PanelUi *ui = user_data;
-    gint index = GPOINTER_TO_INT(
-        g_object_get_data(G_OBJECT(button), "room-index"));
-    const PanelRoom *room = &ui->config->layout.rooms[index];
-    gchar *title = g_strdup_printf("%s SETTINGS", room->label);
-    gint brightness = ui->room_brightness[index] >= 0
-                          ? ui->room_brightness[index]
-                          : 100;
-    gint temperature = ui->room_temperature[index] >= 0
-                           ? ui->room_temperature[index]
-                           : (ui->room_temperature_min[index] +
-                              ui->room_temperature_max[index]) / 2;
+    PanelRoomCard *card = g_ptr_array_index(ui->room_cards, index);
+    const PanelEntity *entity = card->entity;
+    gchar *title = g_strdup_printf("%s SETTINGS", entity->name);
+    gint brightness = card->brightness >= 0 ? card->brightness : 100;
+    gint temperature = card->temperature >= 0
+                           ? card->temperature
+                           : (card->temperature_min +
+                              card->temperature_max) / 2;
+    /* A thermostat that has not answered yet opens in the middle of its own
+     * range rather than at its minimum, which would read as a setting
+     * somebody made. */
+    gdouble setpoint = !isnan(card->setpoint)
+                           ? card->setpoint
+                           : (entity->min_temp + entity->max_temp) / 2.0;
 
     ui->room_adjust_index = index;
     gtk_label_set_text(GTK_LABEL(ui->room_sheet_title), title);
     g_free(title);
-    gtk_widget_set_visible(ui->room_brightness_box, room->brightness);
+    gtk_widget_set_visible(ui->room_brightness_box, entity->brightness);
     gtk_widget_set_visible(ui->room_temperature_box,
-                           room->color_temperature);
+                           entity->color_temperature);
+    gtk_widget_set_visible(ui->room_setpoint_box,
+                           entity->target_temperature);
+    gtk_widget_set_visible(ui->room_position_box, entity->position);
+    gtk_widget_set_visible(ui->room_stop_button, entity->stoppable);
+    gtk_widget_set_visible(ui->room_percentage_box, entity->percentage);
 
     ui->changing_room_adjustment = TRUE;
     gtk_range_set_range(GTK_RANGE(ui->room_temperature_scale),
-                        ui->room_temperature_min[index],
-                        ui->room_temperature_max[index]);
+                        card->temperature_min, card->temperature_max);
     gtk_range_set_value(GTK_RANGE(ui->room_brightness_scale), brightness);
     gtk_range_set_value(GTK_RANGE(ui->room_temperature_scale), temperature);
+    if (entity->target_temperature) {
+        gtk_range_set_range(GTK_RANGE(ui->room_setpoint_scale),
+                            entity->min_temp, entity->max_temp);
+        gtk_range_set_increments(GTK_RANGE(ui->room_setpoint_scale),
+                                 entity->temp_step, entity->temp_step);
+        gtk_range_set_round_digits(GTK_RANGE(ui->room_setpoint_scale),
+                                   entity->temp_step < 1.0 ? 1 : 0);
+        gtk_range_set_value(GTK_RANGE(ui->room_setpoint_scale), setpoint);
+    }
+    if (entity->position) {
+        /* A cover that has not answered yet opens at closed rather than in
+         * the middle: half open is a position somebody chose, and showing it
+         * before Home Assistant has said so would invite a drag that moves
+         * the blind to where the slider already claimed it was. */
+        gtk_range_set_value(GTK_RANGE(ui->room_position_scale),
+                            card->position >= 0 ? card->position : 0);
+    }
+    if (entity->percentage) {
+        /* A fan that has not answered yet opens in the middle of its range,
+         * the way an unknown setpoint does: there is no reading to move from,
+         * and the card is reached only from a tap that means to adjust it. */
+        gtk_range_set_value(GTK_RANGE(ui->room_percentage_scale),
+                            card->fan_percentage >= 0 ? card->fan_percentage
+                                                      : 50);
+    }
     ui->changing_room_adjustment = FALSE;
     gtk_revealer_set_reveal_child(GTK_REVEALER(ui->room_sheet), TRUE);
 }
@@ -1620,86 +2339,1250 @@ static gboolean room_sheet_draw(GtkWidget *widget, cairo_t *cr,
     return FALSE;
 }
 
-static gboolean room_card_draw(GtkWidget *widget, cairo_t *cr,
-                               gpointer user_data)
+/* One piece of text on a card. The font is built per call rather than kept
+ * per card: a card is redrawn when its state changes, not per frame, and one
+ * font description is cheaper than a cache that has to be invalidated with
+ * every skin and every size change. */
+static gdouble card_text(cairo_t *cr, PangoLayout *layout, const gchar *text,
+                         gint size, gboolean bold, guint color, gdouble alpha,
+                         gdouble x, gdouble y, gdouble width)
 {
-    PanelUi *ui = user_data;
-    guint index = (guint)GPOINTER_TO_INT(
-        g_object_get_data(G_OBJECT(widget), "room-index"));
-    GtkStateFlags flags = gtk_widget_get_state_flags(widget);
-    gdouble width = gtk_widget_get_allocated_width(widget);
-    gdouble height = gtk_widget_get_allocated_height(widget);
-    const PanelSkinPalette *colors = palette(ui);
-    gdouble mix = ui->room_active_mix[index];
-    guint start = colors->card_start;
-    guint end = colors->card_end;
-    guint active_start = colors->card_active_start;
-    guint active_end = colors->card_active_end;
-    guint border = mix_color(colors->border, colors->border_active, mix);
-    guint bottom = mix_color(colors->bottom, colors->bottom_active, mix);
-    gdouble shadow_alpha = 0.42;
+    PangoFontDescription *font = pango_font_description_new();
+    gint text_height = 0;
 
-    if ((flags & GTK_STATE_FLAG_INSENSITIVE) != 0) {
+    pango_font_description_set_family(font, "Sans");
+    pango_font_description_set_weight(
+        font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
+    pango_layout_set_font_description(layout, font);
+    pango_font_description_free(font);
+
+    pango_layout_set_text(layout, text, -1);
+    pango_layout_set_width(layout, (gint)(width * PANGO_SCALE));
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+    pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+    pango_layout_get_pixel_size(layout, NULL, &text_height);
+
+    set_source_color(cr, color, alpha);
+    cairo_move_to(cr, x, y);
+    pango_cairo_show_layout(cr, layout);
+    return text_height;
+}
+
+static gdouble card_text_height(PangoLayout *layout, const gchar *text,
+                                gint size, gboolean bold, gdouble width)
+{
+    PangoFontDescription *font = pango_font_description_new();
+    gint text_height = 0;
+
+    pango_font_description_set_family(font, "Sans");
+    pango_font_description_set_weight(
+        font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
+    pango_layout_set_font_description(layout, font);
+    pango_font_description_free(font);
+
+    pango_layout_set_text(layout, text, -1);
+    pango_layout_set_width(layout, (gint)(width * PANGO_SCALE));
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+    pango_layout_get_pixel_size(layout, NULL, &text_height);
+    return text_height;
+}
+
+/* The ADJUST control. A card with room for it gets the pill the six-tile page
+ * always drew; a card without gets the same target drawn as a slider glyph.
+ * See PANEL_ROOM_ADJUST_HEIGHT for why only the drawing changes. */
+static void draw_room_adjust(PanelUi *ui, cairo_t *cr, PangoLayout *layout,
+                             const PanelRoomCard *card, gboolean pressed)
+{
+    const PanelSkinPalette *colors = palette(ui);
+    GdkRectangle region;
+    gboolean pill;
+
+    card_adjust_region(card, &region);
+    pill = region.width >= PANEL_ROOM_ADJUST_WIDTH;
+
+    guint fill = mix_color(colors->card_end, colors->border_active,
+                           pressed ? 0.34 : 0.16);
+    gdouble radius = pill ? region.height / 2.0
+                          : MIN(12.0, region.width / 3.0);
+
+    cairo_save(cr);
+    set_source_color(cr, fill, 1.0);
+    rounded_rectangle(cr, region.x, region.y, region.width, region.height,
+                      radius);
+    cairo_fill(cr);
+    set_source_color(cr, colors->border_active, pressed ? 1.0 : 0.72);
+    cairo_set_line_width(cr, 1.0);
+    rounded_rectangle(cr, region.x + 0.5, region.y + 0.5, region.width - 1.0,
+                      region.height - 1.0, radius);
+    cairo_stroke(cr);
+
+    if (pill) {
+        gdouble height = card_text_height(layout, "ADJUST", 10, TRUE,
+                                          region.width);
+        card_text(cr, layout, "ADJUST", 10, TRUE, colors->border_active, 1.0,
+                  region.x, region.y + (region.height - height) / 2.0,
+                  region.width);
+    } else {
+        /* Three slider lines, each with the knob at a different place: the
+         * same picture the sheet behind this control draws. */
+        static const gdouble knobs[] = {0.32, 0.62, 0.44};
+        gdouble inset = region.width * 0.24;
+        gdouble span = region.width - inset * 2.0;
+        gdouble step = region.height / 4.0;
+
+        cairo_set_line_width(cr, 1.6);
+        for (guint i = 0; i < G_N_ELEMENTS(knobs); i++) {
+            gdouble line_y = region.y + step * (i + 1);
+            set_source_color(cr, colors->border_active, 0.55);
+            cairo_move_to(cr, region.x + inset, line_y);
+            cairo_line_to(cr, region.x + inset + span, line_y);
+            cairo_stroke(cr);
+            set_source_color(cr, colors->border_active, 1.0);
+            cairo_arc(cr, region.x + inset + span * knobs[i], line_y, 2.1,
+                      0.0, 2.0 * PANEL_PI);
+            cairo_fill(cr);
+        }
+    }
+    cairo_restore(cr);
+}
+
+/* What a thermostat card says under its name instead of ON or OFF, and NULL
+ * for every other card. "ON" tells a person nothing they came to a
+ * thermostat for; the temperature the room is at does, with the setpoint
+ * after it, which is the order a thermostat is read in.
+ *
+ * The room temperature is drawn whether the thermostat is running or not,
+ * because it is true either way. The **setpoint** is not: a thermostat that
+ * is off is heading nowhere, and leaving the number it used to be set to on
+ * the card would read as something it is doing. A thermostat that reports
+ * no numbers at all falls back to ON and OFF like anything else — a coarse
+ * line is better than an empty one — and the card's own gradient says which
+ * of the two it is in either case.
+ *
+ * The size rules above this are unchanged and apply to a thermostat as they
+ * do to a lamp: a one-cell card has room for the name and the ADJUST corner
+ * and nothing else, and this line appears from about two cells up. */
+static gchar *card_reading(const PanelRoomCard *card)
+{
+    if (card->entity == NULL || !card->state_known)
+        return NULL;
+
+    /* A sensor says its value with its unit: the name above says what it
+     * is, this line says what it reads. A sensor that has not answered yet
+     * falls through to the "--" the caller draws. */
+    if (g_strcmp0(card->entity->domain, "sensor") == 0) {
+        if (card->sensor_value == NULL || *card->sensor_value == '\0')
+            return NULL;
+        if (card->sensor_unit != NULL && *card->sensor_unit != '\0')
+            return g_strdup_printf("%s %s", card->sensor_value,
+                                   card->sensor_unit);
+        return g_strdup(card->sensor_value);
+    }
+
+    /* A blind says how far open it is, and where it cannot, it says which of
+     * the two ends it is at. ON and OFF are the fallback of last resort for
+     * everything else on this page and would be the wrong words here. */
+    if (g_strcmp0(card->entity->domain, "cover") == 0) {
+        if (card->position >= 0)
+            return g_strdup_printf("%d%%", card->position);
+        return g_strdup(card->active ? "OPEN" : "CLOSED");
+    }
+
+    /* A fan on its speed, while it is running and reports one: ON with the
+     * percentage after it. Off, or a one-speed fan, falls through to the
+     * plain ON/OFF the caller writes for a switch -- which is what a fan
+     * without a speed always was. The number is only shown while the fan is
+     * on, because an off fan is heading nowhere and a value beside OFF would
+     * read as something it is doing. */
+    if (g_strcmp0(card->entity->domain, "fan") == 0) {
+        if (card->active && card->fan_percentage >= 0)
+            return g_strdup_printf("ON %d%%", card->fan_percentage);
+        return NULL;
+    }
+
+    if (!card->entity->target_temperature)
+        return NULL;
+
+    gboolean has_ambient = !isnan(card->ambient);
+    gboolean has_setpoint = card->active && !isnan(card->setpoint);
+
+    /* The room first and the setpoint after it. The separator is a slash and
+     * not an arrow so that the two clients read the same: the Roboto face the
+     * ESP32 firmware builds carries no U+2192, and a glyph a font does not
+     * have cannot be added to it. */
+    if (has_ambient && has_setpoint) {
+        gchar *ambient = format_temperature(card->ambient);
+        gchar *setpoint = format_temperature(card->setpoint);
+        gchar *reading = g_strdup_printf("%s / %s", ambient, setpoint);
+
+        g_free(ambient);
+        g_free(setpoint);
+        return reading;
+    }
+    if (has_ambient)
+        return format_temperature(card->ambient);
+    if (has_setpoint) {
+        gchar *setpoint = format_temperature(card->setpoint);
+        gchar *reading = g_strdup_printf("set %s", setpoint);
+
+        g_free(setpoint);
+        return reading;
+    }
+    return NULL;
+}
+
+/* The day-by-day chart on a weather block: weekday columns with the high
+ * above a high/low curve and the low below it, and precipitation bars where
+ * any was reported. Returns the height drawn, or 0 when the card has no
+ * room for even the compact columns of day, high and low alone. */
+static gdouble draw_weather_chart(cairo_t *cr, PangoLayout *layout,
+                                  const PanelRoomCard *card, gdouble x,
+                                  gdouble y, gdouble width, gdouble height)
+{
+    guint cols;
+    gdouble col_w;
+    gdouble tmax;
+    gdouble tmin;
+    gboolean precipitating = FALSE;
+    gboolean full;
+    /* Every row answers to the card: a wall-sized block gets wall-sized
+     * type, a two-cell one keeps the small type it always had. */
+    gdouble cf;
+    gint day_size;
+    gint high_size;
+    gint low_size;
+    gint precip_size;
+    gdouble day_h;
+    gdouble glyph_h;
+    gdouble high_h;
+    gdouble low_h;
+    gdouble value_h;
+    gdouble bar_max;
+    gdouble precip_h;
+    gdouble stroke;
+    gdouble dot;
+    gdouble top;
+    guint i;
+
+    if (card->forecast_count == 0 || width < 80.0)
+        return 0.0;
+    cols = (guint)(width / 64.0);
+    if (cols < 1)
+        return 0.0;
+    cols = MIN(cols, card->forecast_count);
+    cols = MIN(cols, (guint)PANEL_WEATHER_FORECAST_MAX);
+    col_w = width / (gdouble)cols;
+
+    cf = CLAMP(MIN(col_w / 5.0, height / 8.0), 8.0, 26.0);
+    day_size = (gint)cf;
+    high_size = (gint)cf + 1;
+    low_size = MAX(8, (gint)cf - 1);
+    precip_size = MAX(8, (gint)cf - 3);
+    day_h = cf * 1.35;
+    glyph_h = cf * 1.8;
+    high_h = cf * 1.55;
+    low_h = cf * 1.35;
+    value_h = cf * 1.1;
+    bar_max = cf * 1.1;
+    precip_h = value_h + bar_max + 6.0;
+    stroke = MAX(2.0, cf * 0.22);
+    dot = MAX(2.0, cf * 0.22);
+
+    tmax = card->forecast[0].high;
+    tmin = card->forecast[0].has_low ? card->forecast[0].low
+                                     : card->forecast[0].high;
+    for (i = 1; i < cols; i++) {
+        gdouble low = card->forecast[i].has_low ? card->forecast[i].low
+                                                : card->forecast[i].high;
+        tmax = MAX(tmax, card->forecast[i].high);
+        tmin = MIN(tmin, low);
+        precipitating = precipitating || card->forecast[i].has_precipitation;
+    }
+    precipitating =
+        precipitating || card->forecast[0].has_precipitation;
+
+    /* Curves and precipitation when they fit; compact day/high/low columns
+     * when only they do. */
+    full = height >= day_h + glyph_h + high_h + low_h + 4.0 + cf * 2.7 +
+           (precipitating ? precip_h : 0.0);
+    if (!full && height < day_h + high_h + low_h + 4.0)
+        return 0.0;
+
+    top = y;
+    for (i = 0; i < cols; i++) {
+        card_text(cr, layout, card->forecast[i].day, day_size, TRUE,
+                  0xa9c3e0U, 1.0, x + col_w * i, top, col_w);
+    }
+    top += day_h;
+
+    if (full) {
+        WeatherGlyph glyph;
+
+        for (i = 0; i < cols; i++) {
+            gchar *label = NULL;
+
+            weather_condition_info(card->forecast[i].condition, &label,
+                                   &glyph);
+            g_free(label);
+            draw_weather_glyph(cr, glyph, x + col_w * i + col_w / 2.0,
+                               top + glyph_h / 2.0, glyph_h * 0.95,
+                               0xd6e9faU, 1.0);
+        }
+        top += glyph_h;
+    }
+
+    for (i = 0; i < cols; i++) {
+        gchar *high = format_temperature(card->forecast[i].high);
+        gdouble high_here =
+            card_text_height(layout, high, high_size, TRUE, col_w);
+
+        card_text(cr, layout, high, high_size, TRUE, 0xf5a83dU, 1.0,
+                  x + col_w * i, top + (high_h - high_here) / 2.0, col_w);
+        g_free(high);
+    }
+    top += high_h;
+
+    if (full) {
+        gdouble zone = height - (top - y) - low_h -
+                       (precipitating ? precip_h : 0.0);
+        gdouble span = tmax - tmin;
+
+        if (span < 0.5)
+            span = 0.5;
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+        for (gint pass = 0; pass < 2; pass++) {
+            gboolean high_line = pass == 0;
+
+            set_source_color(cr, high_line ? 0xf5a83dU : 0x7fb2f0U, 1.0);
+            cairo_set_line_width(cr, stroke);
+            for (i = 0; i < cols; i++) {
+                gdouble t = high_line ? card->forecast[i].high
+                                      : (card->forecast[i].has_low
+                                             ? card->forecast[i].low
+                                             : card->forecast[i].high);
+                gdouble cx = x + col_w * i + col_w / 2.0;
+                gdouble cy_dot = top + stroke * 2.0 +
+                                 (1.0 - (t - tmin) / span) *
+                                     (zone - stroke * 4.0);
+
+                if (i == 0)
+                    cairo_move_to(cr, cx, cy_dot);
+                else
+                    cairo_line_to(cr, cx, cy_dot);
+            }
+            cairo_stroke(cr);
+            for (i = 0; i < cols; i++) {
+                gdouble t = high_line ? card->forecast[i].high
+                                      : (card->forecast[i].has_low
+                                             ? card->forecast[i].low
+                                             : card->forecast[i].high);
+                gdouble cx = x + col_w * i + col_w / 2.0;
+                gdouble cy_dot = top + stroke * 2.0 +
+                                 (1.0 - (t - tmin) / span) *
+                                     (zone - stroke * 4.0);
+
+                cairo_new_sub_path(cr);
+                cairo_arc(cr, cx, cy_dot, dot, 0.0, 2.0 * PANEL_PI);
+                cairo_fill(cr);
+            }
+        }
+        top += zone;
+        if (precipitating) {
+            gdouble pmax = 0.0;
+
+            for (i = 0; i < cols; i++) {
+                if (card->forecast[i].has_precipitation)
+                    pmax = MAX(pmax, card->forecast[i].precipitation);
+            }
+            if (pmax < 0.1)
+                pmax = 0.1;
+            for (i = 0; i < cols; i++) {
+                if (!card->forecast[i].has_precipitation)
+                    continue;
+                {
+                    gdouble bar = card->forecast[i].precipitation / pmax *
+                                  bar_max;
+                    gdouble cx = x + col_w * i + col_w / 2.0;
+                    gchar *value = g_strdup_printf(
+                        "%.1f mm", card->forecast[i].precipitation);
+
+                    card_text(cr, layout, value, precip_size, FALSE,
+                              0x8fc3e8U, 1.0, x + col_w * i, top, col_w);
+                    g_free(value);
+                    set_source_color(cr, 0x7fc4e8U, 0.75);
+                    cairo_rectangle(cr, cx - col_w * 0.16, top + value_h,
+                                    col_w * 0.32, bar);
+                    cairo_fill(cr);
+                }
+            }
+            top += precip_h;
+        }
+    }
+
+    for (i = 0; i < cols; i++) {
+        if (card->forecast[i].has_low) {
+            gchar *low = format_temperature(card->forecast[i].low);
+
+            card_text(cr, layout, low, low_size, FALSE, 0x8fb8e8U, 1.0,
+                      x + col_w * i, top, col_w);
+            g_free(low);
+        } else {
+            card_text(cr, layout, "–", low_size, FALSE, 0x8fb8e8U, 1.0,
+                      x + col_w * i, top, col_w);
+        }
+    }
+    top += low_h;
+    return top - y;
+}
+
+/* A weather block draws itself rather than borrowing the button's lines,
+ * top down: the current conditions first — glyph, hero temperature and the
+ * condition with the humidity — and the day-by-day chart beneath them. The
+ * name below is the caller's; everything here must stay above
+ * *content_bottom. */
+static void draw_weather_body(cairo_t *cr, PangoLayout *layout,
+                              const PanelRoomCard *card, gdouble x, gdouble y,
+                              gdouble pad, gdouble width,
+                              gdouble *content_bottom, gint state_size)
+{
+    gboolean has_temp = !isnan(card->weather_temperature);
+    gboolean has_humidity = card->weather_humidity >= 0;
+    gchar *condition = NULL;
+    WeatherGlyph glyph = WEATHER_CLOUD;
+    gdouble top = y + pad;
+    gdouble bottom = *content_bottom;
+
+    weather_condition_info(card->weather_condition, &condition, &glyph);
+    if (condition == NULL && !has_temp && !has_humidity) {
+        card_text(cr, layout, "--", state_size, TRUE, 0xcfe3f7U, 1.0,
+                  x + pad, top, width);
+    } else {
+        gchar *hero = has_temp ? format_temperature(card->weather_temperature)
+                               : NULL;
+        gchar *line = NULL;
+        gint hero_size = CLAMP(state_size * 3, 22, 46);
+        gdouble hero_height = hero != NULL ? card_text_height(
+                                                  layout, hero, hero_size,
+                                                  TRUE, width)
+                                           : 0.0;
+
+        if (condition != NULL && has_humidity)
+            line = g_strdup_printf("%s · %d%%", condition,
+                                   card->weather_humidity);
+        else if (condition != NULL)
+            line = g_strdup(condition);
+        else
+            line = g_strdup_printf("Humidity %d%%", card->weather_humidity);
+        {
+            gdouble line_height =
+                card_text_height(layout, line, state_size, TRUE, width);
+
+            if (width >= 190.0 &&
+                top + MAX(hero_height + line_height + 8.0, 84.0) <= bottom) {
+                /* Wide enough for a row: the glyph on the left, the numbers
+                 * beside it. The hero is sized to its column, not the card:
+                 * a 46-point "21.8°" never survived 90 pixels. */
+                gdouble box = MIN(hero_height + line_height + 8.0, 96.0);
+                gdouble text_top;
+
+                hero_size = MIN(hero_size,
+                                MAX(18, (gint)((width - box) / 3.6)));
+                hero_height = hero != NULL ? card_text_height(
+                                                  layout, hero, hero_size,
+                                                  TRUE, width - box)
+                                           : 0.0;
+                box = MIN(hero_height + line_height + 8.0, 96.0);
+                text_top =
+                    top + (box - (hero_height + 4.0 + line_height)) / 2.0;
+
+                draw_weather_glyph(cr, glyph, x + pad + box / 2.0,
+                                   top + box / 2.0, box * 0.72, 0xd6e9faU,
+                                   1.0);
+                if (hero != NULL) {
+                    card_text(cr, layout, hero, hero_size, TRUE, 0xffffffU,
+                              1.0, x + pad + box, text_top,
+                              width - box);
+                    text_top += hero_height + 4.0;
+                }
+                card_text(cr, layout, line, state_size, TRUE, 0xcfe3f7U,
+                          1.0, x + pad + box, text_top, width - box);
+                top += box + 6.0;
+            } else {
+                /* Narrow: glyph, hero and condition stacked and centred.
+                 * The hero answers to the card's own width here as well. */
+                gdouble need;
+                gdouble glyph_size;
+
+                hero_size = MIN(hero_size,
+                                MAX(16, (gint)(width / 3.6)));
+                hero_height = hero != NULL ? card_text_height(
+                                                  layout, hero, hero_size,
+                                                  TRUE, width)
+                                           : 0.0;
+                need = hero_height + line_height + 8.0;
+                glyph_size = MIN(56.0, bottom - top - need - 4.0);
+
+                if (glyph_size >= 30.0) {
+                    draw_weather_glyph(cr, glyph, x + pad + width / 2.0,
+                                       top + glyph_size / 2.0, glyph_size,
+                                       0xd6e9faU, 1.0);
+                    top += glyph_size + 4.0;
+                }
+                if (hero != NULL &&
+                    top + hero_height + 4.0 <= bottom) {
+                    card_text(cr, layout, hero, hero_size, TRUE, 0xffffffU,
+                              1.0, x + pad, top, width);
+                    top += hero_height + 4.0;
+                }
+                if (top + line_height <= bottom) {
+                    card_text(cr, layout, line, state_size, TRUE, 0xcfe3f7U,
+                              1.0, x + pad, top, width);
+                    top += line_height + 6.0;
+                }
+            }
+        }
+        g_free(line);
+        g_free(hero);
+    }
+    g_free(condition);
+
+    /* The coming days beneath the current conditions, as much of them as
+     * the room between here and the name allows. */
+    if (top < bottom)
+        draw_weather_chart(cr, layout, card, x + pad, top, width,
+                           bottom - top);
+}
+
+/* A sensor block draws itself rather than borrowing the button's lines: the
+ * name above is the caller's, and the value with its unit is drawn here,
+ * large and centred, the way a weather block draws its hero temperature.
+ * Everything here must stay above *content_bottom. */
+static void draw_sensor_body(cairo_t *cr, PangoLayout *layout,
+                             const PanelRoomCard *card, gdouble x, gdouble y,
+                             gdouble pad, gdouble width,
+                             gdouble *content_bottom, gint state_size)
+{
+    gdouble top = y + pad;
+    gdouble bottom = *content_bottom;
+    gchar *hero = NULL;
+    gint hero_size;
+    gdouble hero_height;
+
+    if (card->sensor_value == NULL || *card->sensor_value == '\0') {
+        card_text(cr, layout, "--", state_size, TRUE, 0xcfe3f7U, 1.0,
+                  x + pad, top, width);
+        return;
+    }
+    if (card->sensor_unit != NULL && *card->sensor_unit != '\0')
+        hero = g_strdup_printf("%s %s", card->sensor_value,
+                               card->sensor_unit);
+    else
+        hero = g_strdup(card->sensor_value);
+
+    /* The value is the content, so its type grows with the card — unlike a
+     * button, a sensor block with a wall of empty space around small text
+     * is the bug, not the design. */
+    hero_size = (gint)CLAMP(MIN((bottom - top) / 2.2, width / 5.0),
+                            16.0, 44.0);
+    hero_height = card_text_height(layout, hero, hero_size, TRUE, width);
+    if (top + hero_height <= bottom) {
+        gdouble text_top = top + (bottom - top - hero_height) / 2.0;
+
+        card_text(cr, layout, hero, hero_size, TRUE, 0xffffffU, 1.0,
+                  x + pad, text_top, width);
+    } else {
+        card_text(cr, layout, hero, state_size, TRUE, 0xcfe3f7U, 1.0,
+                  x + pad, top, width);
+    }
+    g_free(hero);
+}
+
+static void draw_room_card(PanelUi *ui, cairo_t *cr, PangoLayout *layout,
+                           const PanelRoomCard *card, gint index)
+{
+    const PanelSkinPalette *colors = palette(ui);
+    gdouble x = card->bounds.x;
+    gdouble y = card->bounds.y;
+    gdouble width = card->bounds.width;
+    gdouble height = card->bounds.height;
+    gdouble radius = MIN(27.0, MIN(width, height) / 3.2);
+    gdouble mix = card->active_mix;
+    gboolean unassigned = card->entity == NULL;
+    /* A reading is never a button: it never shows a pressed state, because
+     * a tap on it acts on nothing. */
+    gboolean pressed = index == ui->room_pressed_index &&
+                       !ui->room_pressed_adjust && !card_is_reading(card);
+
+    guint start = pressed ? colors->card_down_start : colors->card_start;
+    guint end = pressed ? colors->card_down_end : colors->card_end;
+    guint active_start = pressed ? colors->card_down_active_start
+                                 : colors->card_active_start;
+    guint active_end = pressed ? colors->card_down_active_end
+                               : colors->card_active_end;
+    guint border_active = colors->border_active;
+    gdouble shadow_alpha = pressed ? 0.3 : 0.42;
+
+    /* A reading wears its own sky rather than the off gradient: it is
+     * information, not a switch left off. The mix is pinned on so the sky
+     * and its border actually draw — the card is never "active" on its own.
+     * A colour the user chose still wins over it. */
+    if (!unassigned && !card->has_accent && card_is_reading(card)) {
+        start = 0x2e5d8fU;
+        end = 0x122540U;
+        active_start = 0x2e5d8fU;
+        active_end = 0x122540U;
+        border_active = 0x6fb3e8U;
+        mix = 1.0;
+    }
+
+    /* A colour the user chose replaces the skin's own accent and nothing
+     * else, so a card still reads as part of the skin it sits in. */
+    if (card->has_accent) {
+        border_active = card->accent;
+        active_start = mix_color(card->accent, 0x000000U, 0.40);
+        active_end = mix_color(card->accent, 0x000000U, 0.76);
+        if (pressed) {
+            guint swap = active_start;
+            active_start = active_end;
+            active_end = swap;
+        }
+    }
+
+    if (unassigned) {
+        /* Its registry element is gone from Home Assistant, or has not
+         * arrived yet. The card keeps its place and says so rather than
+         * disappearing and taking the arrangement with it. */
         start = colors->card_off;
         end = colors->card_off;
         active_start = start;
         active_end = end;
-        border = colors->border_off;
-        bottom = colors->bottom_off;
+        border_active = colors->border_off;
         shadow_alpha = 0.0;
-    } else if ((flags & GTK_STATE_FLAG_ACTIVE) != 0) {
-        start = colors->card_down_start;
-        end = colors->card_down_end;
-        active_start = colors->card_down_active_start;
-        active_end = colors->card_down_active_end;
-        shadow_alpha = 0.3;
-    } else if ((flags & GTK_STATE_FLAG_PRELIGHT) != 0) {
-        start = colors->card_hover_start;
-        end = colors->card_hover_end;
-        active_start = colors->card_hover_active_start;
-        active_end = colors->card_hover_active_end;
+        mix = 0.0;
     }
+
+    guint border = mix_color(colors->border, border_active, mix);
+    guint bottom = mix_color(colors->bottom, colors->bottom_active, mix);
+
+    if (unassigned)
+        border = colors->border_off;
 
     start = mix_color(start, active_start, mix);
     end = mix_color(end, active_end, mix);
+
     cairo_save(cr);
     set_source_color(cr, 0x000000U, shadow_alpha);
-    rounded_rectangle(cr, 2.0, 7.0, width - 4.0, height - 8.0, 26.0);
+    rounded_rectangle(cr, x + 1.0, y + 6.0, width - 2.0, height - 6.0,
+                      radius - 1.0);
     cairo_fill(cr);
     set_source_color(cr, bottom, 1.0);
-    rounded_rectangle(cr, 1.0, 1.0, width - 2.0, height - 2.0, 27.0);
+    rounded_rectangle(cr, x, y, width, height, radius);
     cairo_fill(cr);
-    paint_dithered_gradient(cr, 1.0, 1.0, width - 2.0, height - 6.0, 26.0,
+    paint_dithered_gradient(cr, x, y, width, height - 4.0, radius - 1.0,
                             start, end, ui->skin);
     set_source_color(cr, border, 1.0);
     cairo_set_line_width(cr, 1.0);
-    rounded_rectangle(cr, 1.5, 1.5, width - 3.0, height - 7.0, 26.0);
+    rounded_rectangle(cr, x + 0.5, y + 0.5, width - 1.0, height - 5.0,
+                      radius - 1.0);
     cairo_stroke(cr);
     cairo_restore(cr);
+
+    gdouble pad = CLAMP(width * 0.09, 5.0, 18.0);
+    gdouble text_width = width - pad * 2.0;
+    gdouble bottom_edge = y + height - pad - 3.0;
+    if (text_width < 8.0) {
+        return;
+    }
+
+    cairo_save(cr);
+    rounded_rectangle(cr, x, y, width, height, radius);
+    cairo_clip(cr);
+
+    /* The card's own gradient stays dark when it is on — that is what the
+     * skin does — so the text and the artwork on it stay light and take the
+     * accent rather than the icon-on colour, which belongs to the bright
+     * shell this page no longer draws. */
+    guint lit = card->has_accent ? card->accent : colors->border_active;
+
+    const gchar *name = unassigned ? "Unassigned" : card->entity->name;
+    /* A reading is headed by its name: location first, then the current
+     * conditions, then the coming days. Its type grows with the card —
+     * unlike a button, a forecast block is the content, so a wall of empty
+     * sky around 13-point text is the bug, not the design. */
+    gboolean reading_headed =
+        !unassigned && height >= 108.0 && card_is_reading(card);
+    gint name_size = reading_headed
+                         ? (gint)CLAMP(MIN(height / 6.4, width / 12.0), 11.0,
+                                        30.0)
+                         : (gint)CLAMP(height / 6.4, 11.0, 23.0);
+    gdouble name_height = card_text_height(layout, name, name_size, TRUE,
+                                           text_width);
+    /* A one-cell-tall sensor card still says its value: the middle of the
+     * card carries no icon for a reading, so the value goes there, compact,
+     * below the name as on a headed card. Taller cards draw the hero body
+     * instead. */
+    gboolean compact_value = !unassigned && height < 108.0 &&
+                             card_is_sensor(card) &&
+                             card->sensor_value != NULL &&
+                             *card->sensor_value != '\0';
+    /* A long name wraps onto a second line where the card has room for it,
+     * rather than being ellipsized where it does not have to be. The layout
+     * already wraps words and ellipsizes after the first line, so WORD_CHAR
+     * is what also breaks one long word, and height -2 caps the name at two
+     * lines: it identifies the card, it is not the content. A card that will
+     * draw its value compact keeps the name on one line so that both fit. */
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+    pango_layout_set_height(layout, -2);
+    gdouble wrapped_height = card_text_height(layout, name, name_size, TRUE,
+                                              text_width);
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
+    pango_layout_set_height(layout, -1);
+    gdouble body_top = y + pad;
+
+    /* The state line a button card draws above its name, measured here so
+     * the wrap decision below knows how much room the state needs. Drawn
+     * later, where it always was. */
+    gchar *state_reading = NULL;
+    const gchar *state_text = NULL;
+    gint state_size = 0;
+    gdouble state_height = 0.0;
+    gboolean has_state_line = !reading_headed && height >= 108.0;
+    if (has_state_line) {
+        state_reading = unassigned ? NULL : card_reading(card);
+        state_text = unassigned ? card->rid
+                     : state_reading != NULL ? state_reading
+                     : !card->state_known ? "--"
+                     : card->active ? "ON" : "OFF";
+        state_size = (gint)CLAMP(height / 11.0, 9.0, 13.0);
+        state_height = card_text_height(layout, state_text, state_size,
+                                        TRUE, text_width);
+    }
+
+    /* Only where nothing drawn now is lost to it: a headed card keeps room
+     * for its hero, and a button card keeps its state line and an icon it
+     * already shows. */
+    gboolean wrap_name = FALSE;
+    if (!compact_value && wrapped_height > name_height) {
+        if (reading_headed) {
+            wrap_name = bottom_edge - (body_top + wrapped_height + 6.0) >=
+                        PANEL_ROOM_NAME_MIN_BODY;
+        } else {
+            gdouble bottom_after = bottom_edge - wrapped_height -
+                                   (has_state_line ? state_height + 4.0
+                                                   : 0.0);
+            gdouble available = bottom_after - (y + pad);
+            const PanelIconSet *icons =
+                unassigned ? NULL : icon_set(ui, card->icon);
+            wrap_name = icons == NULL ||
+                        available >= PANEL_ROOM_ICON_SMALL + 4.0;
+        }
+        if (wrap_name) {
+            pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+            pango_layout_set_height(layout, -2);
+            name_height = wrapped_height;
+        }
+    }
+
+    /* The compact value is measured before the name is placed, because the
+     * value outranks it: where both do not fit, the name is dropped and the
+     * value stays. */
+    gchar *compact_text = NULL;
+    gdouble compact_height = 0.0;
+    gint compact_size = 0;
+    gboolean show_name = TRUE;
+    if (compact_value) {
+        compact_text = card_reading(card);
+        if (compact_text != NULL) {
+            compact_size =
+                (gint)CLAMP(MIN(height / 5.0, width / 7.0), 10.0, 20.0);
+            compact_height = card_text_height(layout, compact_text,
+                                              compact_size, TRUE, text_width);
+            if (y + pad + compact_height + 3.0 + name_height > bottom_edge)
+                show_name = FALSE;
+        }
+    }
+
+    /* Drawn from the bottom up, so that a card too small for everything
+     * loses the least important thing first: the state, then the icon. The
+     * one exception is the compact sensor value below, which outranks even
+     * the name. */
+    gdouble content_bottom = bottom_edge - (show_name ? name_height : 0.0);
+    if (reading_headed) {
+        card_text(cr, layout, name, name_size, TRUE, 0xf1f6fdU, 1.0,
+                  x + pad, y + pad, text_width);
+        body_top = y + pad + name_height + 6.0;
+        content_bottom = bottom_edge;
+    } else if (show_name) {
+        /* A compact sensor value sits below the name, so the name stays on
+         * top where a headed card has it. Every other small card keeps the
+         * name at the bottom, above nothing. */
+        gdouble name_top =
+            compact_text != NULL ? y + pad : content_bottom;
+        card_text(cr, layout, name, name_size, TRUE,
+                  unassigned ? 0x52657cU : 0xf1f6fdU, 1.0, x + pad,
+                  name_top, text_width);
+    }
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
+    pango_layout_set_height(layout, -1);
+
+    /* The value on a one-cell-tall sensor card, centred in the zone below
+     * the name, or the whole card where the name was dropped. */
+    if (compact_text != NULL) {
+        gdouble zone_top =
+            show_name ? y + pad + name_height + 3.0 : y + pad;
+        gdouble value_top =
+            zone_top + MAX(0.0, (bottom_edge - zone_top - compact_height) /
+                                    2.0);
+
+        card_text(cr, layout, compact_text, compact_size, TRUE, 0xffffffU,
+                  1.0, x + pad, value_top, text_width);
+        g_free(compact_text);
+    }
+
+    if (height >= 108.0) {
+        /* A reading draws its own body rather than the button's state
+         * line: a weather block its hero, condition and chart, a sensor
+         * block its value with its unit. */
+        if (reading_headed) {
+            gint body_state_size =
+                (gint)CLAMP(MIN(height / 11.0, width / 20.0), 9.0, 18.0);
+            gdouble body_y = body_top - pad;
+
+            if (card_is_sensor(card))
+                draw_sensor_body(cr, layout, card, x, body_y, pad,
+                                 text_width, &content_bottom,
+                                 body_state_size);
+            else
+                draw_weather_body(cr, layout, card, x, body_y, pad,
+                                  text_width, &content_bottom,
+                                  body_state_size);
+        } else {
+            content_bottom -= state_height + 4.0;
+            card_text(cr, layout, state_text, state_size, TRUE,
+                      unassigned ? 0x52657cU : mix_color(0x8fa9c7U, lit, mix),
+                      1.0, x + pad, content_bottom, text_width);
+            g_free(state_reading);
+        }
+    }
+
+    /* Weather draws vector glyphs of its own in the body above, and a
+     * sensor draws its value as type; everything else takes its artwork
+     * from the icon table. */
+    if (!unassigned && !card_is_reading(card)) {
+        const PanelIconSet *icons = icon_set(ui, card->icon);
+        gdouble available = content_bottom - (y + pad);
+
+        if (icons != NULL && available >= PANEL_ROOM_ICON_SMALL + 4.0) {
+            gboolean large = available >= PANEL_ROOM_ICON_LARGE + 8.0 &&
+                             width >= PANEL_ROOM_ICON_LARGE + pad * 2.0;
+            GdkPixbuf *pixbuf = large ? icons->large : icons->small;
+            gdouble size = large ? PANEL_ROOM_ICON_LARGE
+                                 : PANEL_ROOM_ICON_SMALL;
+            GdkRectangle artwork_box = {
+                (gint)(x + (width - size) / 2.0),
+                (gint)(y + pad + (available - size) / 2.0),
+                (gint)size, (gint)size
+            };
+
+            /* On a card one cell wide the ADJUST corner and the centred
+             * artwork want the same pixels, and the control wins: a person
+             * can act on a card with no picture on it, and cannot act on a
+             * picture. From two cells up they do not meet and both are
+             * drawn. The name is below either way, so the card is still
+             * identifiable at every size. */
+            GdkRectangle adjust_box;
+            GdkRectangle collision;
+            if (card_is_adjustable(card)) {
+                card_adjust_region(card, &adjust_box);
+                if (gdk_rectangle_intersect(&adjust_box, &artwork_box,
+                                            &collision)) {
+                    pixbuf = NULL;
+                }
+            }
+
+            if (pixbuf != NULL) {
+                gdouble left = artwork_box.x;
+                gdouble top = artwork_box.y;
+
+                /* The artwork is the mask and the colour is ours, so one
+                 * pixbuf serves both states, both skins, and every colour a
+                 * user picked for a card. */
+                gdk_cairo_set_source_pixbuf(cr, pixbuf, left, top);
+                cairo_pattern_t *artwork =
+                    cairo_pattern_reference(cairo_get_source(cr));
+
+                set_source_color(cr, mix_color(colors->icon_off, lit, mix),
+                                 1.0);
+                cairo_mask(cr, artwork);
+                cairo_pattern_destroy(artwork);
+            }
+        }
+    }
+    cairo_restore(cr);
+
+    if (card_is_adjustable(card)) {
+        draw_room_adjust(ui, cr, layout, card,
+                         index == ui->room_pressed_index &&
+                             ui->room_pressed_adjust);
+    }
+}
+
+/* The page with nothing on it. A panel that has just been configured in Home
+ * Assistant places every element for itself, so this is only reached by a
+ * panel whose registry is empty — and then the useful thing to say is where
+ * the arrangement is edited. */
+static void draw_room_placeholder(PanelUi *ui, cairo_t *cr, gdouble width,
+                                  gdouble height)
+{
+    PangoLayout *layout = pango_cairo_create_layout(cr);
+    const gchar *title = "No room controls yet";
+    const gchar *body = ui->room_editor_hint != NULL
+                            ? ui->room_editor_hint
+                            : "Add entities to this panel in Home Assistant.";
+    gdouble text_width = MIN(width - 60.0, 520.0);
+    gdouble left = (width - text_width) / 2.0;
+
+    gdouble title_height = card_text_height(layout, title, 26, TRUE,
+                                            text_width);
+    gdouble body_height = card_text_height(layout, body, 16, FALSE,
+                                           text_width);
+    gdouble top = (height - title_height - body_height - 14.0) / 2.0;
+
+    card_text(cr, layout, title, 26, TRUE, 0xf1f6fdU, 1.0, left, top,
+              text_width);
+    card_text(cr, layout, body, 16, FALSE, 0x8fa9c7U, 1.0, left,
+              top + title_height + 14.0, text_width);
+    g_object_unref(layout);
+}
+
+static gboolean room_area_draw(GtkWidget *widget, cairo_t *cr,
+                               gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    GdkRectangle clip;
+    gboolean clipped = gdk_cairo_get_clip_rectangle(cr, &clip);
+
+    if (ui->room_cards->len == 0) {
+        draw_room_placeholder(ui, cr, gtk_widget_get_allocated_width(widget),
+                              gtk_widget_get_allocated_height(widget));
+        return FALSE;
+    }
+
+    /* One layout for the whole page. Only the cards the expose actually
+     * covers are drawn, which is what makes a state change cost one card
+     * rather than a hundred. */
+    PangoLayout *layout = pango_cairo_create_layout(cr);
+    for (guint i = 0; i < ui->room_cards->len; i++) {
+        const PanelRoomCard *card = g_ptr_array_index(ui->room_cards, i);
+        GdkRectangle unused;
+
+        if (clipped && !gdk_rectangle_intersect(&clip, &card->bounds, &unused))
+            continue;
+        draw_room_card(ui, cr, layout, card, (gint)i);
+    }
+    g_object_unref(layout);
     return FALSE;
 }
 
-static gboolean room_card_animation_tick(GtkWidget *widget,
-                                         GdkFrameClock *frame_clock,
-                                         gpointer user_data)
+static void invalidate_card(PanelUi *ui, const PanelRoomCard *card)
+{
+    if (ui->room_area == NULL)
+        return;
+    /* A little wider than the card, so the shadow under it is repainted. */
+    gtk_widget_queue_draw_area(ui->room_area, card->bounds.x - 2,
+                               card->bounds.y - 2, card->bounds.width + 4,
+                               card->bounds.height + 8);
+}
+
+/* One tick callback for the page, not one per card: a hundred cards changing
+ * at once still costs a single frame callback, and it stops as soon as the
+ * last card has arrived. */
+static gboolean room_animation_frame(GtkWidget *widget,
+                                     GdkFrameClock *frame_clock,
+                                     gpointer user_data)
 {
     PanelUi *ui = user_data;
-    guint index = (guint)GPOINTER_TO_INT(
-        g_object_get_data(G_OBJECT(widget), "room-index"));
-    gint64 elapsed = gdk_frame_clock_get_frame_time(frame_clock) -
-                     ui->room_animation_start_us[index];
-    gdouble progress = CLAMP(elapsed / 180000.0, 0.0, 1.0);
-    gdouble eased = 1.0 - (1.0 - progress) * (1.0 - progress) *
-                              (1.0 - progress);
+    gint64 now = gdk_frame_clock_get_frame_time(frame_clock);
+    gboolean running = FALSE;
 
-    ui->room_active_mix[index] = ui->room_animation_from[index] +
-        (ui->room_animation_to[index] - ui->room_animation_from[index]) * eased;
-    gtk_widget_queue_draw(widget);
-    if (progress >= 1.0) {
-        ui->room_animation_tick[index] = 0;
+    (void)widget;
+    for (guint i = 0; i < ui->room_cards->len; i++) {
+        PanelRoomCard *card = g_ptr_array_index(ui->room_cards, i);
+        gdouble progress;
+        gdouble eased;
+
+        if (!card->animating)
+            continue;
+        progress = CLAMP((now - card->animation_start_us) /
+                             PANEL_ROOM_ANIMATION_US, 0.0, 1.0);
+        eased = 1.0 - (1.0 - progress) * (1.0 - progress) * (1.0 - progress);
+        card->active_mix = card->animation_from +
+            (card->animation_to - card->animation_from) * eased;
+        invalidate_card(ui, card);
+        if (progress >= 1.0)
+            card->animating = FALSE;
+        else
+            running = TRUE;
+    }
+
+    if (!running) {
+        ui->room_animation_tick = 0;
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
+}
+
+static void start_card_animation(PanelUi *ui, PanelRoomCard *card,
+                                 gboolean active)
+{
+    GdkFrameClock *frame_clock = ui->room_area != NULL
+                                     ? gtk_widget_get_frame_clock(ui->room_area)
+                                     : NULL;
+
+    card->animation_from = card->active_mix;
+    card->animation_to = active ? 1.0 : 0.0;
+    card->animation_start_us = frame_clock != NULL
+                                   ? gdk_frame_clock_get_frame_time(frame_clock)
+                                   : g_get_monotonic_time();
+    card->animating = TRUE;
+    if (ui->room_animation_tick == 0 && ui->room_area != NULL) {
+        ui->room_animation_tick = gtk_widget_add_tick_callback(
+            ui->room_area, room_animation_frame, ui, NULL);
+    }
+}
+
+static gboolean room_area_pressed(GtkWidget *widget, GdkEventButton *event,
+                                   gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    gint index = room_card_at(ui, event->x, event->y);
+
+    (void)widget;
+    ui->room_pressed_index = index;
+    ui->room_pressed_adjust = FALSE;
+    if (index >= 0) {
+        const PanelRoomCard *card = g_ptr_array_index(ui->room_cards, index);
+        GdkRectangle region;
+
+        /* A reading is not a button: a finger down on it leaves no pressed
+         * state behind. */
+        if (card_is_reading(card)) {
+            ui->room_pressed_index = -1;
+            return TRUE;
+        }
+        if (card_is_adjustable(card)) {
+            card_adjust_region(card, &region);
+            ui->room_pressed_adjust =
+                event->x >= region.x && event->x < region.x + region.width &&
+                event->y >= region.y && event->y < region.y + region.height;
+        }
+        invalidate_card(ui, card);
+    }
+    return TRUE;
+}
+
+static gboolean room_area_released(GtkWidget *widget, GdkEventButton *event,
+                                   gpointer user_data)
+{
+    PanelUi *ui = user_data;
+    gint pressed = ui->room_pressed_index;
+    gboolean on_adjust = ui->room_pressed_adjust;
+    gint index = room_card_at(ui, event->x, event->y);
+
+    (void)widget;
+    ui->room_pressed_index = -1;
+    ui->room_pressed_adjust = FALSE;
+    if (pressed < 0)
+        return TRUE;
+
+    const PanelRoomCard *card = g_ptr_array_index(ui->room_cards, pressed);
+    invalidate_card(ui, card);
+    /* A finger that left the card it went down on cancels, the way a button
+     * does. */
+    if (index != pressed || card->entity == NULL)
+        return TRUE;
+
+    /* A reading never acts: it is information, not a button. */
+    if (card_is_reading(card))
+        return TRUE;
+    if (on_adjust && card_is_adjustable(card))
+        open_room_sheet(ui, pressed);
+    else
+        emit_event(ui, PANEL_UI_TOGGLE_ROOM, NULL, pressed);
+    return TRUE;
+}
+
+static void room_card_free(gpointer data)
+{
+    PanelRoomCard *card = data;
+
+    g_free(card->rid);
+    g_free(card->icon);
+    g_free(card->weather_condition);
+    g_free(card->sensor_value);
+    g_free(card->sensor_unit);
+    g_free(card);
+}
+
+/* Where each card lands in pixels. The cell size is derived from whatever
+ * work area the page was given rather than written down anywhere, so the
+ * grid always fits and the bottom row is never cut off. */
+static void room_cards_allocate(PanelUi *ui)
+{
+    gdouble gap = PANEL_ROOM_CARD_GAP;
+    gint width;
+    gint height;
+    gdouble cell_width;
+    gdouble cell_height;
+
+    if (ui->room_area == NULL || ui->room_grid == NULL)
+        return;
+    width = gtk_widget_get_allocated_width(ui->room_area);
+    height = gtk_widget_get_allocated_height(ui->room_area);
+    if (width <= 1 || height <= 1)
+        return;
+
+    cell_width = (width + gap) / (gdouble)ui->room_grid->columns;
+    cell_height = (height + gap) / (gdouble)ui->room_grid->rows;
+
+    for (guint i = 0; i < ui->room_cards->len; i++) {
+        PanelRoomCard *card = g_ptr_array_index(ui->room_cards, i);
+        gdouble left = card->column * cell_width;
+        gdouble top = card->row * cell_height;
+        gdouble right = left + card->columns * cell_width - gap;
+        gdouble foot = top + card->rows * cell_height - gap;
+
+        /* Rounded as edges rather than as an origin and a size, so that two
+         * cards that share a boundary still meet exactly. */
+        card->bounds.x = (gint)(left + 0.5);
+        card->bounds.y = (gint)(top + 0.5);
+        card->bounds.width = (gint)(right + 0.5) - card->bounds.x;
+        card->bounds.height = (gint)(foot + 0.5) - card->bounds.y;
+    }
+}
+
+static void room_area_allocated(GtkWidget *widget, GdkRectangle *allocation,
+                                gpointer user_data)
+{
+    (void)widget;
+    (void)allocation;
+    room_cards_allocate(user_data);
+}
+
+/* Which picture the card draws, in the order the contract resolves
+ * it: the one the person chose, which Home Assistant keeps against
+ * the registry element and both panels therefore agree on; then the
+ * name this card carries in the layout document itself, which is
+ * what an older editor wrote and is honoured until anybody chooses
+ * anything; then the domain's own suggestion.
+ *
+ * A name this build carries no artwork for simply draws none:
+ * icon_set() finds nothing, exactly as it already does for a sensor
+ * block. The catalog the integration publishes is larger than what
+ * is compiled in here, and a card naming one of the extra pictures
+ * must degrade rather than fail. */
+const gchar *panel_ui_card_icon_choice(const PanelEntity *entity,
+                                     const PanelCard *placed)
+{
+    if (entity != NULL && entity->icon != NULL)
+        return entity->icon;
+    if (placed != NULL && placed->icon != NULL)
+        return placed->icon;
+    return icon_for_domain(entity != NULL ? entity->domain : NULL);
+}
+
+/* A rename that arrived while the panel runs. Names are read off the
+ * borrowed registry element at draw time, so they need nothing here; the
+ * icon is the copy this card resolved when it was built, so it is resolved
+ * again. Cards, states and polls are kept: this is a repaint, not a
+ * rebuild. */
+void panel_ui_refresh_appearance(PanelUi *ui)
+{
+    g_return_if_fail(ui != NULL);
+
+    for (guint i = 0; i < ui->room_cards->len; i++) {
+        PanelRoomCard *card = g_ptr_array_index(ui->room_cards, i);
+        const PanelEntity *entity = panel_layout_find_entity(
+            &ui->config->layout, card->rid);
+        const PanelCard *placed = NULL;
+
+        if (ui->room_grid != NULL) {
+            for (guint j = 0; j < ui->room_grid->cards->len; j++) {
+                const PanelCard *candidate =
+                    g_ptr_array_index(ui->room_grid->cards, j);
+                if (g_strcmp0(candidate->rid, card->rid) == 0) {
+                    placed = candidate;
+                    break;
+                }
+            }
+        }
+
+        const gchar *choice = panel_ui_card_icon_choice(entity, placed);
+        if (g_strcmp0(card->icon, choice) != 0) {
+            g_free(card->icon);
+            card->icon = g_strdup(choice);
+        }
+    }
+
+    /* Names need no invalidation of their own: they are read off the borrowed
+     * registry element on every draw, so the next frame already says the new
+     * one. */
+    if (ui->room_area != NULL)
+        gtk_widget_queue_draw(ui->room_area);
+}
+
+/* Builds the card list from the grid and the registry. Both can change while
+ * the panel runs — the registry when Home Assistant is edited, the grid when
+ * somebody saves in the editor — and this is the one place the two are put
+ * together. */
+static void room_cards_rebuild(PanelUi *ui)
+{
+    g_ptr_array_set_size(ui->room_cards, 0);
+    ui->room_pressed_index = -1;
+    ui->room_pressed_adjust = FALSE;
+    ui->room_adjust_index = -1;
+    if (ui->room_grid == NULL)
+        return;
+
+    for (guint i = 0; i < ui->room_grid->cards->len; i++) {
+        const PanelCard *placed = g_ptr_array_index(ui->room_grid->cards, i);
+        PanelRoomCard *card = g_new0(PanelRoomCard, 1);
+        const PanelEntity *entity = panel_layout_find_entity(
+            &ui->config->layout, placed->rid);
+
+        card->rid = g_strdup(placed->rid);
+        card->entity = entity;
+        card->column = placed->x;
+        card->row = placed->y;
+        card->columns = placed->width;
+        card->rows = placed->height;
+        card->brightness = -1;
+        card->temperature = -1;
+        card->temperature_min = entity != NULL ? entity->min_kelvin : 2000;
+        card->temperature_max = entity != NULL ? entity->max_kelvin : 6500;
+        card->setpoint = NAN;
+        card->ambient = NAN;
+        card->position = -1;
+        card->fan_percentage = -1;
+        card->weather_condition = NULL;
+        card->weather_temperature = NAN;
+        card->weather_humidity = -1;
+        card->sensor_value = NULL;
+        card->sensor_unit = NULL;
+        card->forecast_count = 0;
+        card->forecast_at = 0;
+        card->icon = g_strdup(panel_ui_card_icon_choice(entity, placed));
+        if (placed->color != NULL) {
+            card->accent = (guint)g_ascii_strtoull(placed->color + 1, NULL,
+                                                   16);
+            card->has_accent = TRUE;
+        }
+        g_ptr_array_add(ui->room_cards, card);
+    }
+    room_cards_allocate(ui);
 }
 
 static GtkWidget *room_adjust_sheet(PanelUi *ui)
@@ -1789,147 +3672,191 @@ static GtkWidget *room_adjust_sheet(PanelUi *ui)
     g_signal_connect(ui->room_temperature_scale, "value-changed",
                      G_CALLBACK(room_temperature_changed), ui);
 
+    /* The thermostat setpoint. The range and the step are set per card when
+     * the sheet opens, because they come from the registry element rather
+     * than from this build: 7 to 35 and 21 are only what an unconfigured
+     * scale has to say before a card has been chosen. */
+    ui->room_setpoint_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    GtkWidget *setpoint_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *setpoint_title = new_label("TARGET", "room-control-title");
+    ui->room_setpoint_value = new_label("21°", "room-control-value");
+    gtk_widget_set_halign(setpoint_title, GTK_ALIGN_START);
+    gtk_widget_set_halign(ui->room_setpoint_value, GTK_ALIGN_END);
+    gtk_box_pack_start(GTK_BOX(setpoint_header), setpoint_title,
+                       TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(setpoint_header), ui->room_setpoint_value,
+                     FALSE, FALSE, 0);
+    ui->room_setpoint_scale = gtk_scale_new_with_range(
+        GTK_ORIENTATION_HORIZONTAL, 7.0, 35.0, 0.5);
+    gtk_scale_set_draw_value(GTK_SCALE(ui->room_setpoint_scale), FALSE);
+    gtk_widget_set_size_request(ui->room_setpoint_scale, -1, 58);
+    add_css_class(ui->room_setpoint_scale, "room-control-scale");
+    gtk_box_pack_start(GTK_BOX(ui->room_setpoint_box), setpoint_header,
+                       FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(ui->room_setpoint_box),
+                       ui->room_setpoint_scale, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(sheet), ui->room_setpoint_box,
+                       FALSE, FALSE, 0);
+    g_signal_connect(ui->room_setpoint_scale, "value-changed",
+                     G_CALLBACK(room_setpoint_changed), ui);
+
+    /* A cover's percentage. The range is the same for every cover there is,
+     * so unlike the setpoint above nothing about it is set per card. */
+    ui->room_position_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    GtkWidget *position_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *position_title = new_label("OPEN", "room-control-title");
+    ui->room_position_value = new_label("0%", "room-control-value");
+    gtk_widget_set_halign(position_title, GTK_ALIGN_START);
+    gtk_widget_set_halign(ui->room_position_value, GTK_ALIGN_END);
+    gtk_box_pack_start(GTK_BOX(position_header), position_title,
+                       TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(position_header), ui->room_position_value,
+                     FALSE, FALSE, 0);
+    ui->room_position_scale = gtk_scale_new_with_range(
+        GTK_ORIENTATION_HORIZONTAL, 0.0, 100.0, 1.0);
+    gtk_scale_set_draw_value(GTK_SCALE(ui->room_position_scale), FALSE);
+    gtk_widget_set_size_request(ui->room_position_scale, -1, 58);
+    add_css_class(ui->room_position_scale, "room-control-scale");
+    gtk_box_pack_start(GTK_BOX(ui->room_position_box), position_header,
+                       FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(ui->room_position_box),
+                       ui->room_position_scale, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(sheet), ui->room_position_box,
+                       FALSE, FALSE, 0);
+    g_signal_connect(ui->room_position_scale, "value-changed",
+                     G_CALLBACK(room_position_changed), ui);
+
+    ui->room_stop_button = new_button("STOP", "room-sheet-stop", 160, 62);
+    gtk_widget_set_halign(ui->room_stop_button, GTK_ALIGN_START);
+    gtk_box_pack_start(GTK_BOX(sheet), ui->room_stop_button, FALSE, FALSE, 0);
+    g_signal_connect(ui->room_stop_button, "clicked",
+                     G_CALLBACK(room_stop_clicked), ui);
+
+    /* A fan's speed. The range is 0 to 100 for every fan there is, so like
+     * the cover position above nothing about it is set per card. */
+    ui->room_percentage_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    GtkWidget *percentage_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *percentage_title = new_label("SPEED", "room-control-title");
+    ui->room_percentage_value = new_label("0%", "room-control-value");
+    gtk_widget_set_halign(percentage_title, GTK_ALIGN_START);
+    gtk_widget_set_halign(ui->room_percentage_value, GTK_ALIGN_END);
+    gtk_box_pack_start(GTK_BOX(percentage_header), percentage_title,
+                       TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(percentage_header), ui->room_percentage_value,
+                     FALSE, FALSE, 0);
+    ui->room_percentage_scale = gtk_scale_new_with_range(
+        GTK_ORIENTATION_HORIZONTAL, 0.0, 100.0, 1.0);
+    gtk_scale_set_draw_value(GTK_SCALE(ui->room_percentage_scale), FALSE);
+    gtk_widget_set_size_request(ui->room_percentage_scale, -1, 58);
+    add_css_class(ui->room_percentage_scale, "room-control-scale");
+    gtk_box_pack_start(GTK_BOX(ui->room_percentage_box), percentage_header,
+                       FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(ui->room_percentage_box),
+                       ui->room_percentage_scale, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(sheet), ui->room_percentage_box,
+                       FALSE, FALSE, 0);
+    g_signal_connect(ui->room_percentage_scale, "value-changed",
+                     G_CALLBACK(room_percentage_changed), ui);
+
     gtk_container_add(GTK_CONTAINER(revealer), sheet);
     ui->room_sheet = revealer;
     return revealer;
 }
 
-/* Icons follow the slot number, so a tile keeps its icon when the entity
- * behind it is changed in Home Assistant. */
-static const gchar *slot_icon_resource(guint slot, guint fallback_index)
-{
-    static const gchar *icons[PANEL_ROOM_MAX] = {
-        "/com/vahac/t560/icons/light-1.png",
-        "/com/vahac/t560/icons/light-2.png",
-        "/com/vahac/t560/icons/fan.png",
-        "/com/vahac/t560/icons/ac.png",
-        "/com/vahac/t560/icons/desk-lamp.png",
-        "/com/vahac/t560/icons/desk-led-strip.png"
-    };
-    guint index = slot >= 1 && slot <= PANEL_ROOM_MAX ? slot - 1
-                                                      : fallback_index;
-    return icons[MIN(index, (guint)PANEL_ROOM_MAX - 1)];
-}
-
-/* A slot is generic now, so the kicker above a tile comes from the proxy
- * domain rather than from a hardcoded list of tile names. */
-static const gchar *room_control_type(const PanelRoom *room)
-{
-    return g_str_has_prefix(room->entity, "light.") ? "LIGHTING" : "POWER";
-}
-
+/* The room page: one drawing area for the whole grid, and the navigation bar
+ * under it.
+ *
+ * The intro row the six-tile page carried — a kicker, a hint and a count of
+ * tiles — is gone. Fourteen rows have to fit between the header and the
+ * navigation bar without the bottom one being cut off, and a count of cards
+ * is not a fact worth a row of the screen once the user has arranged them
+ * themselves. */
 static GtkWidget *room_page(PanelUi *ui)
 {
-    const PanelLayout *layout = &ui->config->layout;
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    GtkWidget *area = gtk_drawing_area_new();
 
-    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
-    gtk_widget_set_margin_start(page, 20);
-    gtk_widget_set_margin_end(page, 20);
-    gtk_widget_set_margin_top(page, 14);
-    gtk_widget_set_margin_bottom(page, 10);
+    gtk_widget_set_margin_start(page, 14);
+    gtk_widget_set_margin_end(page, 14);
+    gtk_widget_set_margin_top(page, 10);
+    gtk_widget_set_margin_bottom(page, 6);
     add_css_class(page, "room-page");
     g_signal_connect(page, "draw", G_CALLBACK(room_page_draw), ui);
 
-    GtkWidget *intro = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    GtkWidget *intro_text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-    GtkWidget *kicker = new_label("AMBIENT CONTROL", "room-kicker");
-    GtkWidget *help = new_label("Tap a device to switch it", "room-help");
-    gchar *count_text = g_strdup_printf("%u CONTROLS", layout->room_count);
-    GtkWidget *count = new_label(count_text, "room-count");
-    g_free(count_text);
-    gtk_label_set_ellipsize(GTK_LABEL(kicker), PANGO_ELLIPSIZE_NONE);
-    gtk_widget_set_halign(kicker, GTK_ALIGN_START);
-    gtk_widget_set_halign(help, GTK_ALIGN_START);
-    gtk_widget_set_halign(count, GTK_ALIGN_END);
-    gtk_widget_set_valign(count, GTK_ALIGN_CENTER);
-    gtk_box_pack_start(GTK_BOX(intro_text), kicker, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(intro_text), help, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(intro), intro_text, TRUE, TRUE, 0);
-    gtk_box_pack_end(GTK_BOX(intro), count, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(page), intro, FALSE, FALSE, 0);
+    add_css_class(area, "room-grid");
+    gtk_widget_set_hexpand(area, TRUE);
+    gtk_widget_set_vexpand(area, TRUE);
+    /* Touch arrives as button events on this tablet; both masks are asked
+     * for so that a mouse in a development session behaves the same way. */
+    gtk_widget_add_events(area, GDK_BUTTON_PRESS_MASK |
+                                    GDK_BUTTON_RELEASE_MASK |
+                                    GDK_TOUCH_MASK);
+    g_signal_connect(area, "draw", G_CALLBACK(room_area_draw), ui);
+    g_signal_connect(area, "button-press-event",
+                     G_CALLBACK(room_area_pressed), ui);
+    g_signal_connect(area, "button-release-event",
+                     G_CALLBACK(room_area_released), ui);
+    g_signal_connect(area, "size-allocate",
+                     G_CALLBACK(room_area_allocated), ui);
+    ui->room_area = area;
 
-    GtkWidget *grid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 16);
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 20);
-    gtk_widget_set_vexpand(grid, TRUE);
-    for (guint i = 0; i < layout->room_count; i++) {
-        const PanelRoom *room = &layout->rooms[i];
-        GtkWidget *tile = gtk_overlay_new();
-        GtkWidget *button = gtk_button_new();
-        gtk_widget_set_hexpand(tile, TRUE);
-        gtk_widget_set_vexpand(tile, TRUE);
-        gtk_widget_set_hexpand(button, TRUE);
-        gtk_widget_set_vexpand(button, TRUE);
-        gtk_widget_set_size_request(button, 350, 250);
-        add_css_class(button, "room-card");
-        g_signal_connect(button, "draw", G_CALLBACK(room_card_draw), ui);
+    /* The grid is read here rather than in the constructor, because reading
+     * it needs the registry the config sensor delivered, and that has
+     * arrived by the time the interface is built. */
+    if (ui->room_grid == NULL)
+        ui->room_grid = panel_grid_load(&ui->config->layout);
+    room_cards_rebuild(ui);
 
-        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-        add_css_class(box, "room-card-content");
-
-        GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        GtkWidget *type = new_label(room_control_type(room), "room-type");
-        gtk_label_set_ellipsize(GTK_LABEL(type), PANGO_ELLIPSIZE_NONE);
-        gtk_widget_set_halign(type, GTK_ALIGN_START);
-        gtk_widget_set_valign(type, GTK_ALIGN_CENTER);
-        gtk_widget_set_size_request(header, -1, PANEL_ROOM_ADJUST_HEIGHT);
-        gtk_box_pack_start(GTK_BOX(header), type, TRUE, TRUE, 0);
-
-        GtkWidget *icon_shell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-        GtkWidget *icon = new_room_icon(
-            ui, i, slot_icon_resource(room->slot, i));
-        gtk_widget_set_size_request(icon_shell, 88, 88);
-        gtk_widget_set_halign(icon_shell, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(icon_shell, GTK_ALIGN_CENTER);
-        gtk_widget_set_halign(icon, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
-        add_css_class(icon_shell, "room-icon-shell");
-        add_css_class(icon, "room-icon");
-        ui->room_icons[i] = icon;
-        gtk_box_pack_start(GTK_BOX(icon_shell), icon, TRUE, TRUE, 0);
-
-        GtkWidget *name = new_label(room->label, "room-name");
-        ui->room_states[i] = new_label("--", "room-state");
-        gtk_widget_set_halign(ui->room_states[i], GTK_ALIGN_CENTER);
-        gtk_box_pack_start(GTK_BOX(box), header, FALSE, FALSE, 0);
-        gtk_box_pack_start(GTK_BOX(box), icon_shell, TRUE, TRUE, 0);
-        gtk_box_pack_start(GTK_BOX(box), name, FALSE, FALSE, 0);
-        gtk_box_pack_start(GTK_BOX(box), ui->room_states[i], FALSE, FALSE, 0);
-        gtk_container_add(GTK_CONTAINER(button), box);
-        g_object_set_data(G_OBJECT(button), "room-index", GINT_TO_POINTER(i));
-        g_signal_connect(button, "clicked", G_CALLBACK(room_clicked), ui);
-        ui->room_buttons[i] = button;
-        gtk_container_add(GTK_CONTAINER(tile), button);
-
-        if (room->brightness || room->color_temperature) {
-            GtkWidget *adjust = new_button("ADJUST", "room-adjust-button",
-                                           92, PANEL_ROOM_ADJUST_HEIGHT);
-            gtk_widget_set_halign(adjust, GTK_ALIGN_END);
-            gtk_widget_set_valign(adjust, GTK_ALIGN_START);
-            /* Matches the .room-card-content padding, so the button lands on
-             * the header row instead of floating over the icon. */
-            gtk_widget_set_margin_end(adjust, 20);
-            gtk_widget_set_margin_top(adjust, 14);
-            g_object_set_data(G_OBJECT(adjust), "room-index",
-                              GINT_TO_POINTER(i));
-            g_signal_connect(adjust, "clicked",
-                             G_CALLBACK(room_adjust_clicked), ui);
-            gtk_overlay_add_overlay(GTK_OVERLAY(tile), adjust);
-            ui->room_adjust_buttons[i] = adjust;
-        }
-        gtk_grid_attach(GTK_GRID(grid), tile, i % 2, i / 2, 1, 1);
-    }
-    if (layout->room_count == 0) {
-        GtkWidget *empty = new_label(
-            "No room controls are configured for this panel.\n"
-            "Add them to the panel in Home Assistant.", "room-help");
-        gtk_label_set_line_wrap(GTK_LABEL(empty), TRUE);
-        gtk_widget_set_valign(empty, GTK_ALIGN_CENTER);
-        gtk_grid_attach(GTK_GRID(grid), empty, 0, 0, 2, 1);
-    }
-    gtk_box_pack_start(GTK_BOX(page), grid, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(page), area, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(page), navigation(ui), FALSE, FALSE, 4);
     return page;
+}
+
+guint panel_ui_card_count(PanelUi *ui)
+{
+    return ui->room_cards != NULL ? ui->room_cards->len : 0;
+}
+
+const PanelEntity *panel_ui_card_entity(PanelUi *ui, guint index)
+{
+    if (ui->room_cards == NULL || index >= ui->room_cards->len)
+        return NULL;
+    return ((const PanelRoomCard *)g_ptr_array_index(ui->room_cards,
+                                                     index))->entity;
+}
+
+/* A saved arrangement replaces the one on screen without rebuilding a single
+ * widget: the page is one drawing area, so a new grid is a new card list and
+ * a redraw. This is what the editor calls once it has written the file. */
+void panel_ui_set_grid(PanelUi *ui, PanelGrid *grid)
+{
+    g_return_if_fail(grid != NULL);
+
+    if (ui->room_sheet != NULL)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(ui->room_sheet), FALSE);
+    if (ui->room_grid != grid) {
+        g_clear_pointer(&ui->room_grid, panel_grid_free);
+        ui->room_grid = grid;
+    }
+    room_cards_rebuild(ui);
+    if (ui->room_area != NULL)
+        gtk_widget_queue_draw(ui->room_area);
+}
+
+const PanelGrid *panel_ui_grid(PanelUi *ui)
+{
+    return ui->room_grid;
+}
+
+void panel_ui_set_editor_url(PanelUi *ui, const gchar *url)
+{
+    g_free(ui->room_editor_hint);
+    ui->room_editor_hint = url != NULL && *url != 0
+        ? g_strdup_printf("Open %s in a browser on this network to arrange "
+                          "the room page.", url)
+        : NULL;
+    if (ui->room_area != NULL && panel_ui_card_count(ui) == 0)
+        gtk_widget_queue_draw(ui->room_area);
 }
 
 PanelUi *panel_ui_new(const AppConfig *config, PanelUiEventHandler handler,
@@ -1949,12 +3876,10 @@ PanelUi *panel_ui_new(const AppConfig *config, PanelUiEventHandler handler,
     ui->skin = config->player_skin;
     ui->deck_pack_radius = -1;
     ui->deck_tape_filled = -1;
-    for (guint i = 0; i < PANEL_ROOM_MAX; i++) {
-        ui->room_brightness[i] = -1;
-        ui->room_temperature[i] = -1;
-        ui->room_temperature_min[i] = 2000;
-        ui->room_temperature_max[i] = 6500;
-    }
+    ui->room_pressed_index = -1;
+    ui->room_cards = g_ptr_array_new_with_free_func(room_card_free);
+    ui->room_icon_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                g_free, icon_set_free);
     return ui;
 }
 
@@ -1964,18 +3889,19 @@ void panel_ui_free(PanelUi *ui)
         g_source_remove(ui->brightness_debounce_source);
     if (ui->temperature_debounce_source != 0)
         g_source_remove(ui->temperature_debounce_source);
-    for (guint i = 0; i < PANEL_ROOM_MAX; i++) {
-        if (ui->room_animation_tick[i] != 0 &&
-            ui->room_buttons[i] != NULL) {
-            gtk_widget_remove_tick_callback(ui->room_buttons[i],
-                                            ui->room_animation_tick[i]);
-        }
-    }
-    for (guint i = 0; i < PANEL_ROOM_MAX; i++) {
-        g_clear_object(&ui->room_icon_source[i]);
-        g_clear_object(&ui->room_icon_off[i]);
-        g_clear_object(&ui->room_icon_on[i]);
-    }
+    if (ui->setpoint_debounce_source != 0)
+        g_source_remove(ui->setpoint_debounce_source);
+    if (ui->position_debounce_source != 0)
+        g_source_remove(ui->position_debounce_source);
+    if (ui->percentage_debounce_source != 0)
+        g_source_remove(ui->percentage_debounce_source);
+    if (ui->room_animation_tick != 0 && ui->room_area != NULL)
+        gtk_widget_remove_tick_callback(ui->room_area,
+                                        ui->room_animation_tick);
+    g_clear_pointer(&ui->room_cards, g_ptr_array_unref);
+    g_clear_pointer(&ui->room_icon_cache, g_hash_table_unref);
+    g_clear_pointer(&ui->room_grid, panel_grid_free);
+    g_free(ui->room_editor_hint);
     if (ui->deck_animation_source != 0)
         g_source_remove(ui->deck_animation_source);
     g_clear_object(&ui->deck_art);
@@ -1985,7 +3911,6 @@ void panel_ui_free(PanelUi *ui)
 
 /* The header indicators are drawn with Cairo so that they do not depend on
  * the icon theme installed on the tablet and can be tinted per state. */
-#define PANEL_PI 3.14159265358979323846
 #define PANEL_COLOR_ACCENT 0x56e5dcU
 #define PANEL_COLOR_CHARGING 0x5ce48aU
 #define PANEL_COLOR_WARNING 0xffc36bU
@@ -2304,29 +4229,16 @@ void panel_ui_install_styles(void)
         ".room-kicker{font-size:12px;font-weight:700;letter-spacing:2px;color:#54ded6}"
         ".room-help{font-size:17px;color:#778ba5}"
         ".room-count{font-size:12px;font-weight:700;color:#8fa9c7;background:#111d2d;border:1px solid #263952;border-radius:16px;padding:8px 14px}"
-        ".room-card{background:transparent;background-image:none;border:0;border-radius:27px;box-shadow:none;padding:0;transition:180ms ease-out}"
-        ".room-card:hover{background:transparent;background-image:none;border:0;box-shadow:none}"
-        ".room-card:active{background:transparent;background-image:none;border:0;box-shadow:none}"
-        ".room-card.active{background:transparent;background-image:none;border:0;box-shadow:none;color:#78f1e9}"
-        ".room-card:disabled{background:transparent;background-image:none;border:0;box-shadow:none;color:#52657c}"
-        ".room-card-content{padding:14px 20px 13px 20px}"
-        ".room-type{font-size:12px;font-weight:700;letter-spacing:1px;color:#7189a7}"
-        ".room-icon-shell{background-image:linear-gradient(to bottom,#203550,#0d1828);border:1px solid #3c5574;border-bottom:4px solid #07101a;border-radius:44px;box-shadow:0 7px 15px rgba(0,0,0,.4);transition:180ms ease-out}"
-        ".room-icon{color:#9ab2cf;-gtk-icon-shadow:0 2px 3px rgba(0,0,0,.35)}"
-        ".room-card.active .room-icon-shell{background-image:linear-gradient(to bottom,#65eee4,#2bc3ce);border-color:#8ff8f1;border-bottom-color:#147680;box-shadow:0 9px 22px rgba(45,208,205,.32)}"
-        ".room-card.active .room-icon{color:#062125;-gtk-icon-shadow:none}"
-        ".room-name{font-size:23px;font-weight:700;color:#f1f6fd}"
-        ".room-state{font-size:12px;font-weight:700;color:#8fa9c7;background:#0a121d;border:1px solid #263951;border-radius:14px;padding:5px 12px;transition:180ms ease-out}"
-        ".room-card.active .room-state{color:#062125;background:#5ce4dc;border-color:#8cf6ef}"
-        ".room-card:disabled .room-icon,.room-card:disabled .room-name,.room-card:disabled .room-type{color:#52657c}";
+        /* The cards themselves are drawn with Cairo in one drawing area,
+         * so the only rule they need is that GTK paints nothing behind
+         * them. */
+        ".room-grid{background:transparent}";
     static const gchar room_sheet_css[] =
-        ".room-adjust-button{font-size:10px;font-weight:700;color:#63e5dd;background:#132c39;border:1px solid #34757b;border-radius:15px;box-shadow:0 4px 10px rgba(0,0,0,.3);padding:0}"
-        ".room-adjust-button:hover{background:#173a46;border-color:#56dcd4}"
-        ".room-adjust-button:active{background:#24515a;color:#efffff}"
         ".room-sheet{background:transparent;background-image:none;border:1px solid #3a526e;border-bottom:5px solid #050a11;border-radius:28px;padding:22px 28px;box-shadow:0 0 34px rgba(0,0,0,.62)}"
         ".room-sheet-title{font-size:25px;font-weight:700;color:#f5f9ff}"
         ".room-sheet-subtitle{font-size:14px;color:#7f98b6}"
         ".room-sheet-close{font-size:12px;font-weight:700;color:#6fe7df;background:#122a37;border-color:#337078;border-radius:16px;box-shadow:none}"
+        ".room-sheet-stop{font-size:15px;font-weight:700;color:#ffd9d0;background:#3a1a17;border-color:#7a3128;border-radius:16px;box-shadow:none}"
         ".room-control-title{font-size:13px;font-weight:700;color:#8fa9c7}"
         ".room-control-value{font-size:18px;font-weight:700;color:#67e6de}"
         ".room-temperature-end{font-size:11px;font-weight:700;color:#647d9a}"
@@ -2699,64 +4611,135 @@ void panel_ui_select_playlist(PanelUi *ui, gint selected)
     ui->changing_list_selection = FALSE;
 }
 
-void panel_ui_set_room(PanelUi *ui, guint index, gboolean active,
-                       gint brightness_percent, gint color_temp_kelvin,
-                       gint min_color_temp_kelvin,
-                       gint max_color_temp_kelvin)
+void panel_ui_set_room(PanelUi *ui, guint index, const PanelRoomState *state)
 {
-    g_return_if_fail(index < PANEL_ROOM_MAX);
-    if (brightness_percent >= 0)
-        ui->room_brightness[index] = CLAMP(brightness_percent, 1, 100);
-    if (min_color_temp_kelvin > 0 && max_color_temp_kelvin > 0 &&
-        min_color_temp_kelvin < max_color_temp_kelvin) {
-        ui->room_temperature_min[index] = min_color_temp_kelvin;
-        ui->room_temperature_max[index] = max_color_temp_kelvin;
+    g_return_if_fail(ui->room_cards != NULL);
+    g_return_if_fail(state != NULL);
+    g_return_if_fail(index < ui->room_cards->len);
+
+    PanelRoomCard *card = g_ptr_array_index(ui->room_cards, index);
+
+    if (state->brightness_percent >= 0)
+        card->brightness = CLAMP(state->brightness_percent, 1, 100);
+    if (state->min_color_temp_kelvin > 0 && state->max_color_temp_kelvin > 0 &&
+        state->min_color_temp_kelvin < state->max_color_temp_kelvin) {
+        card->temperature_min = state->min_color_temp_kelvin;
+        card->temperature_max = state->max_color_temp_kelvin;
     }
-    if (color_temp_kelvin > 0) {
-        ui->room_temperature[index] = CLAMP(
-            color_temp_kelvin, ui->room_temperature_min[index],
-            ui->room_temperature_max[index]);
+    if (state->color_temp_kelvin > 0) {
+        card->temperature = CLAMP(state->color_temp_kelvin,
+                                  card->temperature_min,
+                                  card->temperature_max);
     }
-    gtk_label_set_text(GTK_LABEL(ui->room_states[index]), active ? "ON" : "OFF");
-    if (ui->room_icon_off[index] != NULL &&
-        ui->room_icon_on[index] != NULL) {
-        gtk_image_set_from_pixbuf(
-            GTK_IMAGE(ui->room_icons[index]),
-            active ? ui->room_icon_on[index] : ui->room_icon_off[index]);
+    /* Taken as reported and not clamped to the registry's bounds: they are
+     * what a card may *ask* for, and a room that is colder than a
+     * thermostat's minimum is a fact worth drawing rather than an error. */
+    if (!isnan(state->setpoint))
+        card->setpoint = state->setpoint;
+    if (!isnan(state->ambient))
+        card->ambient = state->ambient;
+    if (state->position >= 0)
+        card->position = CLAMP(state->position, 0, 100);
+    if (state->fan_percentage >= 0)
+        card->fan_percentage = CLAMP(state->fan_percentage, 0, 100);
+    /* A weather block keeps its own reading. An absent condition clears the
+     * last one rather than leaving a stale sky on the card. */
+    if (card_is_weather(card)) {
+        g_free(card->weather_condition);
+        card->weather_condition = state->weather_condition != NULL
+                                      ? g_strdup(state->weather_condition)
+                                      : NULL;
+        card->weather_temperature = state->weather_temperature;
+        card->weather_humidity = state->weather_humidity;
     }
-    if (ui->room_active[index] != active) {
-        ui->room_active[index] = active;
-        ui->room_animation_from[index] = ui->room_active_mix[index];
-        ui->room_animation_to[index] = active ? 1.0 : 0.0;
-        GdkFrameClock *frame_clock = gtk_widget_get_frame_clock(
-            ui->room_buttons[index]);
-        ui->room_animation_start_us[index] = frame_clock != NULL
-            ? gdk_frame_clock_get_frame_time(frame_clock)
-            : g_get_monotonic_time();
-        if (ui->room_animation_tick[index] == 0) {
-            ui->room_animation_tick[index] = gtk_widget_add_tick_callback(
-                ui->room_buttons[index], room_card_animation_tick, ui, NULL);
-        }
+    /* A sensor block keeps its own reading. An absent value clears the last
+     * one rather than leaving a stale number on the card. */
+    if (card_is_sensor(card)) {
+        g_free(card->sensor_value);
+        g_free(card->sensor_unit);
+        card->sensor_value = state->sensor_value != NULL
+                                 ? g_strdup(state->sensor_value)
+                                 : NULL;
+        card->sensor_unit = state->sensor_unit != NULL
+                                ? g_strdup(state->sensor_unit)
+                                : NULL;
     }
-    toggle_css_class(ui->room_buttons[index], "active", active);
+
+    if (card->active != state->active || !card->state_known) {
+        card->active = state->active;
+        start_card_animation(ui, card, state->active);
+    }
+    card->state_known = TRUE;
+    invalidate_card(ui, card);
 
     if (ui->room_adjust_index == (gint)index) {
         ui->changing_room_adjustment = TRUE;
-        if (ui->brightness_debounce_source == 0 &&
-            ui->room_brightness[index] >= 0) {
+        if (ui->brightness_debounce_source == 0 && card->brightness >= 0) {
             gtk_range_set_value(GTK_RANGE(ui->room_brightness_scale),
-                                ui->room_brightness[index]);
+                                card->brightness);
         }
         gtk_range_set_range(GTK_RANGE(ui->room_temperature_scale),
-                            ui->room_temperature_min[index],
-                            ui->room_temperature_max[index]);
-        if (ui->temperature_debounce_source == 0 &&
-            ui->room_temperature[index] >= 0) {
+                            card->temperature_min, card->temperature_max);
+        if (ui->temperature_debounce_source == 0 && card->temperature >= 0) {
             gtk_range_set_value(GTK_RANGE(ui->room_temperature_scale),
-                                ui->room_temperature[index]);
+                                card->temperature);
+        }
+        /* Never while a drag is still settling: the slider is where the
+         * finger left it, and Home Assistant is still reporting the value
+         * from before the change. */
+        if (ui->setpoint_debounce_source == 0 && !isnan(card->setpoint)) {
+            gtk_range_set_value(GTK_RANGE(ui->room_setpoint_scale),
+                                card->setpoint);
+        }
+        if (ui->position_debounce_source == 0 && card->position >= 0) {
+            gtk_range_set_value(GTK_RANGE(ui->room_position_scale),
+                                card->position);
+        }
+        if (ui->percentage_debounce_source == 0 && card->fan_percentage >= 0) {
+            gtk_range_set_value(GTK_RANGE(ui->room_percentage_scale),
+                                card->fan_percentage);
         }
         ui->changing_room_adjustment = FALSE;
     }
+}
+
+void panel_ui_set_room_forecast(PanelUi *ui, guint index,
+                                const PanelWeatherDay *days, guint count)
+{
+    g_return_if_fail(ui->room_cards != NULL);
+    g_return_if_fail(days != NULL || count == 0);
+    g_return_if_fail(index < ui->room_cards->len);
+
+    PanelRoomCard *card = g_ptr_array_index(ui->room_cards, index);
+
+    /* A rebuild drops the cards and with them the forecast: only a card
+     * that still names the same registry element may keep one. */
+    if (card->entity == NULL ||
+        g_strcmp0(card->entity->domain, "weather") != 0)
+        return;
+    card->forecast_count = MIN(count, (guint)PANEL_WEATHER_FORECAST_MAX);
+    for (guint i = 0; i < card->forecast_count; i++)
+        card->forecast[i] = days[i];
+    card->forecast_at = g_get_monotonic_time();
+    invalidate_card(ui, card);
+}
+
+gint64 panel_ui_room_forecast_at(PanelUi *ui, guint index)
+{
+    g_return_val_if_fail(ui->room_cards != NULL, 0);
+    g_return_val_if_fail(index < ui->room_cards->len, 0);
+
+    return ((const PanelRoomCard *)g_ptr_array_index(ui->room_cards,
+                                                     index))->forecast_at;
+}
+
+void panel_ui_touch_room_forecast(PanelUi *ui, guint index)
+{
+    g_return_if_fail(ui->room_cards != NULL);
+    g_return_if_fail(index < ui->room_cards->len);
+
+    ((PanelRoomCard *)g_ptr_array_index(ui->room_cards, index))->forecast_at =
+        g_get_monotonic_time();
 }
 
 /* Two stack children answer to one page name. "player" is what navigation

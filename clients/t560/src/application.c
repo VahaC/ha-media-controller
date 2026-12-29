@@ -7,9 +7,13 @@
 #include "panel_display.h"
 #include "panel_pairing.h"
 #include "panel_ui.h"
+#include "panel_cards.h"
+#include "panel_web.h"
 #include "system_status.h"
 
 #include <json-glib/json-glib.h>
+
+#include <math.h>
 
 #define APPLICATION_ID "com.vahac.T560MusicPanel"
 
@@ -51,6 +55,25 @@ typedef struct {
     guint poll_pending;
     guint unauthorized_polls;
     gint64 next_playlist_poll_us;
+    /* Where the round-robin over the room cards reached. See
+     * poll_room_cards. */
+    guint room_poll_cursor;
+    /* Whether a forecast request is still in flight. One at a time: the
+     * forecast moves slowly and every weather card converges within a few
+     * poll cycles of starting anyway. */
+    gboolean forecast_pending;
+    /* The layout editor this panel serves, or NULL when it is switched off
+     * in config.ini or its port could not be bound. The room page works
+     * either way; only the editing does not. */
+    PanelWeb *web;
+    /* The card artwork: the catalog Home Assistant publishes and the
+     * pictures downloaded for layout cards. Neither is
+     * ever fetched more often than it changes — the catalog moves when the
+     * integration is upgraded, and a picture never does. */
+    PanelCards *cards;
+    gint64 next_catalog_poll_us;
+    gboolean catalog_pending;
+    gboolean icon_pending;
     /* The last payload written to the layout cache. It is compared before
      * every write: the config sensor is polled every cycle, and rewriting an
      * unchanged file once a second would wear the tablet's flash and would
@@ -244,6 +267,50 @@ static const gchar *page_title(const gchar *page)
     return NULL;
 }
 
+/* Whether the page on screen draws a given payload.
+ *
+ * A poll cycle asks Home Assistant only for what the page in front of the
+ * person needs. The room page used to cost eight requests a second while the
+ * player page was the one being looked at, and the player entity was read
+ * once a second behind a list of playlists that does not mention it.
+ *
+ * The config sensor is the one payload with no page of its own and is read
+ * every cycle whatever is shown: it is the channel Home Assistant sends
+ * display, brightness, page and restart commands through, and a button there
+ * that took a minute to do anything would read as broken.
+ *
+ * See "Request only what the active page draws" in docs/CONTRACT.md before
+ * adding a request to the poll cycle. */
+static gboolean page_is(const PanelApplication *application, const gchar *page)
+{
+    return g_strcmp0(application->current_page, page) == 0;
+}
+
+/* Records the page that is now on screen and reads what it draws at once.
+ *
+ * The immediate read is the other half of polling by page: the entities
+ * behind a page are not asked about while another page is showing, so
+ * without it a page would open on whatever was last seen — a queue from two
+ * tracks ago, or a lamp that has since been switched off — until the next
+ * tick. `page` must be one of PANEL_PAGES. */
+static void enter_page(PanelApplication *application, const gchar *page)
+{
+    if (application->current_page == page)
+        return;
+
+    application->current_page = page;
+    /* Home Assistant shows which page the panel is on, so a page change is
+     * worth telling it about at once. */
+    application->next_status_report_us = 0;
+    /* The round robin starts again at the first card, so the top of the page
+     * is filled in first rather than wherever the cursor happened to stand,
+     * and the playlists are due immediately rather than a minute after they
+     * were last read behind another page. */
+    application->room_poll_cursor = 0;
+    application->next_playlist_poll_us = 0;
+    poll_states(application);
+}
+
 static gchar *service_json(const gchar *entity, const gchar *key,
                            const gchar *string_value, gint boolean_value)
 {
@@ -265,12 +332,37 @@ static gchar *service_json(const gchar *entity, const gchar *key,
     return json;
 }
 
-static const PanelRoom *configured_room(PanelApplication *application,
-                                        gint index)
+/* The registry element behind one card on the room page.
+ *
+ * The interface owns the arrangement, so it owns the mapping from a card
+ * position to the element that card acts on. A card whose rid the registry no
+ * longer carries answers NULL and every action on it is dropped. */
+static const PanelEntity *configured_room(PanelApplication *application,
+                                          gint index)
 {
-    if (index < 0 || (guint)index >= application->config->layout.room_count)
+    if (index < 0 || application->ui == NULL)
         return NULL;
-    return &application->config->layout.rooms[index];
+    return panel_ui_card_entity(application->ui, (guint)index);
+}
+
+/* The same payload as room_value_json, for a value that is not a whole
+ * number: a thermostat step of half a degree is ordinary. json-glib writes a
+ * JSON number without consulting the locale, so a tablet whose locale writes
+ * decimal commas still sends a decimal point. */
+static gchar *room_double_json(const gchar *entity, const gchar *key,
+                               gdouble value)
+{
+    JsonBuilder *builder = json_builder_new();
+
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "entity_id");
+    json_builder_add_string_value(builder, entity);
+    json_builder_set_member_name(builder, key);
+    json_builder_add_double_value(builder, value);
+    json_builder_end_object(builder);
+    gchar *json = json_builder_to_string(builder);
+    g_object_unref(builder);
+    return json;
 }
 
 static gchar *room_value_json(const gchar *entity, const gchar *key,
@@ -376,7 +468,12 @@ static void play_selected_playlist(PanelApplication *application)
     call_service(application, "music_assistant", "play_media", json);
     g_free(json);
     g_object_unref(builder);
+    /* Playing a playlist ends on the player page. The interface is moved and
+     * the poll cycle is told, because a page reached without a navigation
+     * button emits no event of its own and the cycle would otherwise keep
+     * reading the playlists behind a player page. */
     panel_ui_show_page(application->ui, "player", "NOW PLAYING");
+    enter_page(application, canonical_page("player"));
 }
 
 static void handle_ui_event(PanelUiEvent event, const gchar *value, gint index,
@@ -416,15 +513,19 @@ static void handle_ui_event(PanelUiEvent event, const gchar *value, gint index,
         break;
     }
     case PANEL_UI_TOGGLE_ROOM: {
-        const PanelRoom *room = configured_room(application, index);
-        if (room != NULL) {
+        const PanelEntity *room = configured_room(application, index);
+        /* Only where Home Assistant said the element can be turned off and
+         * on. Every light and switch can; a thermostat with no `off` mode
+         * cannot, and calling the service anyway would be a request Home
+         * Assistant refuses and a user who is told nothing about it. */
+        if (room != NULL && room->togglable) {
             call_entity_service(application, "homeassistant", "toggle",
                                 room->entity);
         }
         break;
     }
     case PANEL_UI_SET_ROOM_BRIGHTNESS: {
-        const PanelRoom *room = configured_room(application, index);
+        const PanelEntity *room = configured_room(application, index);
         if (room != NULL && value != NULL && room->brightness) {
             gint brightness = (gint)g_ascii_strtoll(value, NULL, 10);
             brightness = CLAMP(brightness, 1, 100);
@@ -435,8 +536,45 @@ static void handle_ui_event(PanelUiEvent event, const gchar *value, gint index,
         }
         break;
     }
+    case PANEL_UI_SET_ROOM_POSITION: {
+        const PanelEntity *room = configured_room(application, index);
+        if (room != NULL && value != NULL && room->position) {
+            gint position = (gint)g_ascii_strtoll(value, NULL, 10);
+            position = CLAMP(position, 0, 100);
+            gchar *json = room_value_json(room->entity, "position", position);
+            call_service(application, "cover", "set_cover_position", json);
+            g_free(json);
+        }
+        break;
+    }
+    case PANEL_UI_STOP_ROOM: {
+        const PanelEntity *room = configured_room(application, index);
+        /* Only where Home Assistant said the cover can be stopped. A cover
+         * without the feature would refuse the call, and the person pressing
+         * a button that answers nothing would be told nothing. */
+        if (room != NULL && room->stoppable) {
+            call_entity_service(application, "cover", "stop_cover",
+                                room->entity);
+        }
+        break;
+    }
+    case PANEL_UI_SET_ROOM_PERCENTAGE: {
+        const PanelEntity *room = configured_room(application, index);
+        /* Only where Home Assistant said the fan has a settable speed. A
+         * one-speed fan would refuse `set_percentage`, and the drag would
+         * answer nothing. Clamped here as the last step before the wire. */
+        if (room != NULL && value != NULL && room->percentage) {
+            gint percentage = (gint)g_ascii_strtoll(value, NULL, 10);
+            percentage = CLAMP(percentage, 0, 100);
+            gchar *json = room_value_json(room->entity, "percentage",
+                                          percentage);
+            call_service(application, "fan", "set_percentage", json);
+            g_free(json);
+        }
+        break;
+    }
     case PANEL_UI_SET_ROOM_COLOR_TEMPERATURE: {
-        const PanelRoom *room = configured_room(application, index);
+        const PanelEntity *room = configured_room(application, index);
         if (room != NULL && value != NULL && room->color_temperature) {
             gint temperature = (gint)g_ascii_strtoll(value, NULL, 10);
             temperature = CLAMP(temperature, room->min_kelvin,
@@ -448,13 +586,25 @@ static void handle_ui_event(PanelUiEvent event, const gchar *value, gint index,
         }
         break;
     }
+    case PANEL_UI_SET_ROOM_TARGET_TEMPERATURE: {
+        const PanelEntity *room = configured_room(application, index);
+        /* Clamped again here rather than trusted from the interface: the
+         * bounds are the registry's, and this is the last place before a
+         * value reaches Home Assistant. */
+        if (room != NULL && value != NULL && room->target_temperature) {
+            gdouble setpoint = g_ascii_strtod(value, NULL);
+            setpoint = CLAMP(setpoint, room->min_temp, room->max_temp);
+            gchar *json = room_double_json(room->entity, "temperature",
+                                           setpoint);
+            call_service(application, "climate", "set_temperature", json);
+            g_free(json);
+        }
+        break;
+    }
     case PANEL_UI_SHOW_PAGE: {
         const gchar *page = canonical_page(value);
         if (page != NULL)
-            application->current_page = page;
-        /* Home Assistant shows which page the panel is on, so a tap on the
-         * tablet is worth telling it about at once. */
-        application->next_status_report_us = 0;
+            enter_page(application, page);
         if (g_str_equal(value, "queue"))
             call_service(application, "media_controller", "refresh", "{}");
         break;
@@ -631,36 +781,132 @@ static void update_playlists(PanelApplication *application, JsonObject *state)
                            application->playlist_selected);
 }
 
+/* Whether a card should read as on.
+ *
+ * A light and a switch say "on" and everything else is off. A thermostat does
+ * not: its state is the mode it is in — heat, cool, auto, dry, fan_only — and
+ * every one of them but "off" is a thermostat that is running. Anything the
+ * panel cannot recognise is left alone rather than guessed at, which is what
+ * `state_known` is for; here an unavailable entity is simply not on. */
+static gboolean room_is_active(const PanelEntity *entity, const gchar *state)
+{
+    /* A weather block and a sensor block are readings rather than
+     * controls: they are never on, so they never draw the active gradient
+     * a button does. */
+    if (entity != NULL && (g_strcmp0(entity->domain, "weather") == 0 ||
+                           g_strcmp0(entity->domain, "sensor") == 0)) {
+        return FALSE;
+    }
+    /* A blind is on when it is not shut. Home Assistant reports `open`,
+     * `closed`, `opening` and `closing`; one that is opening is on its way to
+     * being open and is drawn as on, and one that is closing is still open
+     * until it is not, which is why only `closed` reads as off. */
+    if (entity != NULL && g_strcmp0(entity->domain, "cover") == 0) {
+        return g_str_equal(state, "open") || g_str_equal(state, "opening") ||
+               g_str_equal(state, "closing");
+    }
+    if (entity != NULL && g_strcmp0(entity->domain, "climate") == 0) {
+        return !g_str_equal(state, "off") &&
+               !g_str_equal(state, "unavailable") &&
+               !g_str_equal(state, "unknown") && *state != '\0';
+    }
+    return g_str_equal(state, "on");
+}
+
+/* One card's state, out of one `/api/states/<entity_id>` document.
+ *
+ * A thermostat costs no extra request: `current_temperature` and
+ * `temperature` are attributes of the same document the card was already
+ * polled with, so a page of thermostats polls exactly as a page of lamps
+ * does. */
 static void update_room(PanelApplication *application, guint index,
                         JsonObject *state)
 {
     if (state == NULL)
         return;
     JsonObject *attributes = json_state_attributes(state);
-    gboolean active = g_str_equal(
-        json_object_string(state, "state", ""), "on");
+    const PanelEntity *entity = configured_room(application, (gint)index);
+    const gchar *raw_state = json_object_string(state, "state", "");
+    gboolean is_weather = entity != NULL &&
+                          g_strcmp0(entity->domain, "weather") == 0;
+    gboolean is_sensor = entity != NULL &&
+                         g_strcmp0(entity->domain, "sensor") == 0;
+    PanelRoomState reported = {
+        .active = room_is_active(entity, raw_state),
+        .brightness_percent = -1,
+        .color_temp_kelvin = -1,
+        .min_color_temp_kelvin = 0,
+        .max_color_temp_kelvin = 0,
+        .setpoint = NAN,
+        .ambient = NAN,
+        .position = -1,
+        .fan_percentage = -1,
+        .weather_condition = NULL,
+        .weather_temperature = NAN,
+        .weather_humidity = -1,
+        .sensor_value = NULL,
+        .sensor_unit = NULL
+    };
     gdouble value = 0.0;
-    gint brightness = -1;
-    gint color_temperature = -1;
-    gint min_color_temperature = 2000;
-    gint max_color_temperature = 6500;
 
-    if (json_object_number(attributes, "brightness", &value) && value >= 0.0)
-        brightness = CLAMP((gint)(value * 100.0 / 255.0 + 0.5), 1, 100);
+    /* A weather block costs no extra request either: the condition is the
+     * state itself and the temperature and humidity are attributes of the
+     * same document the card was already polled with. */
+    if (is_weather) {
+        if (!g_str_equal(raw_state, "unavailable") &&
+            !g_str_equal(raw_state, "unknown") && *raw_state != '\0')
+            reported.weather_condition = raw_state;
+        if (json_object_number(attributes, "temperature", &value))
+            reported.weather_temperature = value;
+        if (json_object_number(attributes, "humidity", &value) &&
+            value >= 0.0)
+            reported.weather_humidity = CLAMP((gint)(value + 0.5), 0, 100);
+    }
+
+    /* A sensor block costs no extra request either: the value is the state
+     * itself and the unit is the `unit_of_measurement` attribute of the
+     * same document the card was already polled with. */
+    if (is_sensor) {
+        if (!g_str_equal(raw_state, "unavailable") &&
+            !g_str_equal(raw_state, "unknown") && *raw_state != '\0')
+            reported.sensor_value = raw_state;
+        reported.sensor_unit =
+            json_object_string(attributes, "unit_of_measurement", NULL);
+    }
+
+    if (json_object_number(attributes, "brightness", &value) && value >= 0.0) {
+        reported.brightness_percent =
+            CLAMP((gint)(value * 100.0 / 255.0 + 0.5), 1, 100);
+    }
     if (json_object_number(attributes, "color_temp_kelvin", &value) &&
         value > 0.0) {
-        color_temperature = (gint)(value + 0.5);
+        reported.color_temp_kelvin = (gint)(value + 0.5);
     }
     if (json_object_number(attributes, "min_color_temp_kelvin", &value) &&
         value > 0.0)
-        min_color_temperature = (gint)(value + 0.5);
+        reported.min_color_temp_kelvin = (gint)(value + 0.5);
     if (json_object_number(attributes, "max_color_temp_kelvin", &value) &&
         value > 0.0)
-        max_color_temperature = (gint)(value + 0.5);
+        reported.max_color_temp_kelvin = (gint)(value + 0.5);
+    /* No sanity range: the payload carries no unit, so a plausible
+     * temperature in one house is an implausible one in another. */
+    if (json_object_number(attributes, "temperature", &value))
+        reported.setpoint = value;
+    if (json_object_number(attributes, "current_temperature", &value))
+        reported.ambient = value;
+    /* A cover costs no extra request either: `current_position` is an
+     * attribute of the document the card was already polled with. A cover
+     * that cannot report one simply leaves this at -1. */
+    if (json_object_number(attributes, "current_position", &value) &&
+        value >= 0.0)
+        reported.position = CLAMP((gint)(value + 0.5), 0, 100);
+    /* A fan the same way: `percentage` rides on the document the card was
+     * already polled with. A one-speed fan, or one that is off, reports none
+     * and this stays at -1. */
+    if (json_object_number(attributes, "percentage", &value) && value >= 0.0)
+        reported.fan_percentage = CLAMP((gint)(value + 0.5), 0, 100);
 
-    panel_ui_set_room(application->ui, index, active, brightness,
-                      color_temperature, min_color_temperature,
-                      max_color_temperature);
+    panel_ui_set_room(application->ui, index, &reported);
 }
 
 /* Quitting takes effect on the next main loop iteration, so the request is
@@ -761,9 +1007,8 @@ static void apply_commands(PanelApplication *application,
          * showing the wrong one would be worse than showing none. */
         const gchar *page = canonical_page(commands->page);
         if (page != NULL && application->ui != NULL) {
-            application->current_page = page;
             panel_ui_show_page(application->ui, page, page_title(page));
-            application->next_status_report_us = 0;
+            enter_page(application, page);
         }
     }
 
@@ -834,9 +1079,37 @@ static void update_config(PanelApplication *application, JsonObject *state,
     }
 
     if (candidate.revision != application->config->layout.revision) {
-        panel_layout_clear(&candidate);
-        request_restart(application, "Configuration changed");
-        return;
+        /* A rename is not a re-layout. The revision covers the whole
+         * registry, so a display name or an icon arrives looking exactly
+         * like a rearranged room; when that is all it is, the new names are
+         * adopted and the page is repainted while everything keeps running.
+         * Anything structural still restarts, the same way a config.ini
+         * change does. */
+        if (panel_layout_is_appearance_only(&application->config->layout,
+                                             &candidate)) {
+            panel_layout_apply_appearance(&application->config->layout,
+                                          &candidate);
+            panel_ui_refresh_appearance(application->ui);
+        } else {
+            panel_layout_clear(&candidate);
+            request_restart(application, "Configuration changed");
+            return;
+        }
+    }
+
+    /* Adopted on every payload rather than only on the first one.
+     *
+     * Which entity holds the skin is deliberately outside the revision — it
+     * is not layout, and folding it in would restart every panel in the house
+     * whenever Home Assistant assigned it. The cost of that choice is this:
+     * a payload that gains the key later must be picked up here, or a panel
+     * that happened to poll while Home Assistant was still starting its
+     * platforms would never learn the entity and could never write a skin. */
+    if (g_strcmp0(application->config->layout.skin_select_entity,
+                  candidate.skin_select_entity) != 0) {
+        g_free(application->config->layout.skin_select_entity);
+        application->config->layout.skin_select_entity =
+            g_strdup(candidate.skin_select_entity);
     }
 
     apply_settings(application, &candidate.settings);
@@ -1037,6 +1310,698 @@ static void start_state_request(PanelApplication *application,
     }
 }
 
+/* Requests the state of the entities the room page is showing.
+ *
+ * The six-tile page asked for all six every cycle, and at six that is what
+ * this still does. A registry of a hundred is the case that changes: a
+ * hundred single-entity requests a second is not something an ARMv7 tablet
+ * and the network between it and Home Assistant should be asked to carry, and
+ * nothing on screen changes fast enough to need it. So a bounded number of
+ * cards are refreshed per cycle, round robin, and a page of a hundred cards
+ * comes fully round in about twelve seconds while a page of a handful behaves
+ * exactly as it always did. */
+#define PANEL_ROOM_POLL_BATCH 8
+
+static void poll_room_cards(PanelApplication *application)
+{
+    guint count = application->ui != NULL
+                      ? panel_ui_card_count(application->ui)
+                      : 0;
+    guint batch;
+
+    if (count == 0)
+        return;
+    batch = MIN(count, (guint)PANEL_ROOM_POLL_BATCH);
+    for (guint i = 0; i < batch; i++) {
+        guint index = (application->room_poll_cursor + i) % count;
+        const PanelEntity *entity = panel_ui_card_entity(application->ui,
+                                                         index);
+
+        /* A card whose registry element has gone names no entity to ask
+         * about. It keeps its place on the page and simply has no state. */
+        if (entity == NULL)
+            continue;
+        start_state_request(application, entity->entity, POLL_REQUEST_ROOM,
+                            index);
+    }
+    application->room_poll_cursor = (application->room_poll_cursor + batch) %
+                                    count;
+}
+
+/* The daily forecast behind a weather block. Slow-moving data: each weather
+ * entity is asked at most every forty-five minutes, through the ordinary
+ * service channel and naming that entity alone — never the full state list
+ * AGENTS.md forbids. */
+#define PANEL_FORECAST_INTERVAL_US ((gint64)45 * 60 * G_USEC_PER_SEC)
+
+typedef struct {
+    PanelApplication *application;
+    guint index;
+    gchar *entity;
+} ForecastRequest;
+
+/* The "forecast" array for one entity in a get_forecasts answer. The answer
+ * wraps it per entity — under "service_response" when ?return_response was
+ * asked for — so the entity a request named is looked up by name rather
+ * than taking the first array found: a stale "forecast" attribute on some
+ * other member must never read as the forecast. */
+static JsonArray *find_forecast_array(JsonObject *object, const gchar *entity)
+{
+    JsonObject *wrapping = json_optional_object(object, "service_response");
+    JsonArray *found = NULL;
+
+    if (wrapping != NULL) {
+        JsonObject *named = json_optional_object(wrapping, entity);
+        if (named != NULL)
+            found = json_optional_array(named, "forecast");
+    }
+    if (found == NULL) {
+        JsonObject *named = json_optional_object(object, entity);
+        if (named != NULL)
+            found = json_optional_array(named, "forecast");
+    }
+    if (found == NULL) {
+        GList *members = json_object_get_members(object);
+
+        for (GList *item = members; item != NULL && found == NULL;
+             item = item->next) {
+            JsonNode *node = json_object_get_member(object, item->data);
+            if (node == NULL)
+                continue;
+            if (JSON_NODE_HOLDS_ARRAY(node) &&
+                g_strcmp0(item->data, "forecast") == 0) {
+                found = json_node_get_array(node);
+            } else if (JSON_NODE_HOLDS_OBJECT(node)) {
+                found = find_forecast_array(json_node_get_object(node),
+                                            entity);
+            }
+        }
+        g_list_free(members);
+    }
+    return found;
+}
+
+/* The coming days out of one forecast answer. The first entry is today,
+ * which the card already shows as its current reading, so the rows start
+ * with the day after it — as many as there are data and room for. */
+static guint collect_forecast_days(JsonObject *root, const gchar *entity,
+                                     PanelWeatherDay *days)
+{
+    JsonArray *forecast = find_forecast_array(root, entity);
+    guint count = 0;
+
+    if (forecast == NULL)
+        return 0;
+    for (guint i = 1, length = json_array_get_length(forecast);
+         i < length && count < PANEL_WEATHER_FORECAST_MAX; i++) {
+        JsonNode *node = json_array_get_element(forecast, i);
+        JsonObject *item;
+        const gchar *datetime;
+        gdouble high = 0.0;
+        gdouble low = 0.0;
+        GDateTime *when;
+        gchar *day;
+
+        if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node))
+            continue;
+        item = json_node_get_object(node);
+        datetime = json_object_string(item, "datetime", NULL);
+        if (datetime == NULL ||
+            !json_object_number(item, "temperature", &high))
+            continue;
+        when = g_date_time_new_from_iso8601(datetime, NULL);
+        if (when == NULL)
+            continue;
+        day = g_date_time_format(when, "%a");
+        g_date_time_unref(when);
+        if (day == NULL)
+            continue;
+        g_strlcpy(days[count].day, day, sizeof(days[count].day));
+        g_free(day);
+        days[count].high = high;
+        if (json_object_number(item, "templow", &low)) {
+            days[count].low = low;
+            days[count].has_low = TRUE;
+        } else {
+            days[count].low = 0.0;
+            days[count].has_low = FALSE;
+        }
+        g_strlcpy(days[count].condition,
+                  json_object_string(item, "condition", ""),
+                  sizeof(days[count].condition));
+        if (json_object_number(item, "precipitation", &low) && low > 0.0) {
+            days[count].precipitation = low;
+            days[count].has_precipitation = TRUE;
+        } else {
+            days[count].precipitation = 0.0;
+            days[count].has_precipitation = FALSE;
+        }
+        count++;
+    }
+    return count;
+}
+
+static void forecast_finished(guint status_code, GBytes *body,
+                              const GError *error, gpointer user_data)
+{
+    ForecastRequest *request = user_data;
+    PanelApplication *application = request->application;
+
+    application->forecast_pending = FALSE;
+    /* A rebuild in between may have moved the cards: only the card that
+     * still names this entity may keep the answer — or the backoff below,
+     * which stops a failing entity from being asked again every second. */
+    if (application->ui != NULL) {
+        const PanelEntity *entity =
+            panel_ui_card_entity(application->ui, request->index);
+
+        if (entity != NULL && g_strcmp0(entity->entity, request->entity) == 0) {
+            if (error == NULL && status_code == 200 && body != NULL) {
+                gsize length = 0;
+                const gchar *data = g_bytes_get_data(body, &length);
+                JsonParser *parser = json_parser_new();
+                gboolean parsed =
+                    json_parser_load_from_data(parser, data, (gssize)length,
+                                               NULL) &&
+                    JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser));
+
+                if (parsed) {
+                    PanelWeatherDay days[PANEL_WEATHER_FORECAST_MAX];
+                    guint count = collect_forecast_days(
+                        json_node_get_object(json_parser_get_root(parser)),
+                        request->entity, days);
+
+                    if (count > 0) {
+                        panel_ui_set_room_forecast(application->ui,
+                                                   request->index, days,
+                                                   count);
+                    } else {
+                        g_warning("No daily forecast for %s in the answer",
+                                  request->entity);
+                        panel_ui_touch_room_forecast(application->ui,
+                                                     request->index);
+                    }
+                } else {
+                    g_warning("Unreadable forecast answer for %s",
+                              request->entity);
+                    panel_ui_touch_room_forecast(application->ui,
+                                                 request->index);
+                }
+                g_object_unref(parser);
+            } else {
+                gchar *reason =
+                    error != NULL
+                        ? g_strdup(error->message)
+                        : g_strdup_printf("Home Assistant HTTP %u",
+                                          status_code);
+                g_warning("Forecast request for %s failed: %s",
+                          request->entity, reason);
+                g_free(reason);
+                panel_ui_touch_room_forecast(application->ui, request->index);
+            }
+        }
+    }
+    g_free(request->entity);
+    g_free(request);
+}
+
+/* One weather entity per poll cycle, and only one whose forecast is older
+ * than the interval above. A page of weather blocks still converges within
+ * minutes of starting, and a house with one asks one small question every
+ * forty-five minutes. */
+static void maybe_poll_forecast(PanelApplication *application, gint64 now)
+{
+    guint count;
+
+    if (application->forecast_pending || application->ui == NULL)
+        return;
+    count = panel_ui_card_count(application->ui);
+    for (guint i = 0; i < count; i++) {
+        const PanelEntity *entity = panel_ui_card_entity(application->ui, i);
+        gchar *json;
+        ForecastRequest *request;
+
+        if (entity == NULL || g_strcmp0(entity->domain, "weather") != 0)
+            continue;
+        if (panel_ui_room_forecast_at(application->ui, i) != 0 &&
+            now - panel_ui_room_forecast_at(application->ui, i) <
+                PANEL_FORECAST_INTERVAL_US)
+            continue;
+        /* Entity IDs name [a-z0-9_.] and nothing that needs escaping. */
+        json = g_strdup_printf("{\"entity_id\":\"%s\",\"type\":\"daily\"}",
+                               entity->entity);
+        request = g_new0(ForecastRequest, 1);
+        request->application = application;
+        request->index = i;
+        request->entity = g_strdup(entity->entity);
+        /* With the response asked for: without ?return_response Home
+         * Assistant answers a bare empty list. */
+        if (home_assistant_client_call_service_response(
+                application->client, "weather", "get_forecasts", json,
+                forecast_finished, request)) {
+            application->forecast_pending = TRUE;
+        } else {
+            g_free(request->entity);
+            g_free(request);
+        }
+        g_free(json);
+        return;
+    }
+}
+
+/* ------------------------------------------------------- layout editor */
+
+/* Where Home Assistant keeps this panel's copy of its own arrangement. It is
+ * an endpoint of its own rather than a block on the config sensor: the config
+ * sensor is polled every second, and a layout is read twice in the life of a
+ * panel. See the panel layout endpoint in docs/CONTRACT.md. */
+/* ------------------------------------------------------------- card art */
+
+/* How often the catalog is asked for. It changes when the Media Controller
+ * integration is upgraded and never otherwise, so anything oftener would be a
+ * request spent on an answer that is always the same. It is deliberately not
+ * a block on the config sensor for the same reason the layout backup is not:
+ * that payload is polled about once a second. */
+#define PANEL_CATALOG_INTERVAL_US ((gint64)6 * 60 * 60 * G_USEC_PER_SEC)
+
+static void catalog_finished(guint status_code, GBytes *body,
+                             const GError *error, gpointer user_data)
+{
+    PanelApplication *application = user_data;
+    gsize length = 0;
+    const gchar *data = body != NULL ? g_bytes_get_data(body, &length) : NULL;
+
+    application->catalog_pending = FALSE;
+    if (error != NULL || status_code < 200 || status_code >= 300 ||
+        data == NULL) {
+        /* Not reported anywhere a person looks: an unreachable Home
+         * Assistant is already visible on the status line, and every card
+         * keeps the artwork this build carries. */
+        g_debug("The icon catalog could not be read");
+        return;
+    }
+    panel_cards_set_catalog(application->cards, data, (gssize)length);
+}
+
+typedef struct {
+    PanelApplication *application;
+    gchar *icon;
+} IconRequest;
+
+static void icon_request_free(gpointer user_data)
+{
+    IconRequest *request = user_data;
+
+    if (request == NULL)
+        return;
+    g_free(request->icon);
+    g_free(request);
+}
+
+static void icon_finished(guint status_code, GBytes *body,
+                          const GError *error, gpointer user_data)
+{
+    IconRequest *request = user_data;
+    PanelApplication *application = request->application;
+
+    application->icon_pending = FALSE;
+    if (error != NULL || status_code < 200 || status_code >= 300 ||
+        body == NULL || g_bytes_get_size(body) == 0) {
+        /* Recorded as a miss so that it is left alone for a while instead of
+         * asked for on every tick. The editor drops the image and keeps the
+         * name, and every card keeps the artwork this build carries. */
+        panel_cards_mark_missing(application->cards, request->icon);
+        return;
+    }
+    panel_cards_store_image(application->cards, request->icon, body);
+    if (application->ui != NULL)
+        panel_ui_store_card_icon(application->ui, request->icon, body);
+}
+
+/* One picture at a time, and only what the catalog says exists. Each is a
+ * couple of kilobytes and they are spread over the poll rather than fetched
+ * in a burst, because the GTK main loop on this tablet is a release
+ * requirement and a burst of downloads is exactly what it must not do.
+ *
+ * Deliberately not scoped to the room page, unlike everything else in the
+ * cycle. Both fetches are one-shot fills that stop of their own accord —
+ * the catalog moves when the integration is upgraded, a picture never does,
+ * and both are cached on disk — and the layout editor this panel serves
+ * lists the catalog whatever page the tablet is showing. */
+static void maybe_fetch_card_art(PanelApplication *application, gint64 now)
+{
+    if (application->client == NULL)
+        return;
+
+    if (!application->catalog_pending &&
+        (application->next_catalog_poll_us == 0 ||
+         now >= application->next_catalog_poll_us)) {
+        application->next_catalog_poll_us = now + PANEL_CATALOG_INTERVAL_US;
+        application->catalog_pending = home_assistant_client_get_path(
+            application->client, "/api/media_controller/icons",
+            catalog_finished, application, NULL);
+    }
+
+    if (application->icon_pending)
+        return;
+
+    const gchar *wanted = NULL;
+    const PanelGrid *grid = application->ui != NULL
+        ? panel_ui_grid(application->ui) : NULL;
+    for (guint i = 0; grid != NULL && i < grid->cards->len; i++) {
+        const PanelCard *card = g_ptr_array_index(grid->cards, i);
+        const PanelEntity *entity = panel_layout_find_entity(
+            &application->config->layout, card->rid);
+        const gchar *id = panel_ui_card_icon_choice(entity, card);
+        if (panel_cards_needs_image(application->cards, id)) {
+            wanted = id;
+            break;
+        }
+    }
+    if (wanted == NULL)
+        return;
+
+    /* The identifier is the catalog's, already checked against the shape the
+     * integration publishes and found in the list it published. Nothing a
+     * caller typed reaches this line. */
+    gchar *path = g_strdup_printf("/api/media_controller/icon/%s/png",
+                                  wanted);
+    IconRequest *request = g_new0(IconRequest, 1);
+    request->application = application;
+    request->icon = g_strdup(wanted);
+    application->icon_pending = home_assistant_client_get_path(
+        application->client, path, icon_finished, request,
+        icon_request_free);
+    if (!application->icon_pending)
+        icon_request_free(request);
+    g_free(path);
+}
+
+static gchar *layout_backup_path(PanelApplication *application)
+{
+    gchar *escaped = g_uri_escape_string(application->config->panel_id, NULL,
+                                         TRUE);
+    gchar *path = g_strdup_printf("/api/media_controller/panel_layout/%s",
+                                  escaped);
+
+    g_free(escaped);
+    return path;
+}
+
+static void backup_finished(guint status_code, GBytes *body,
+                            const GError *error, gpointer user_data)
+{
+    (void)body;
+    (void)user_data;
+
+    /* A failed backup is logged and not shown: the layout is already saved on
+     * the panel, and the copy is retried by the next save. */
+    if (error != NULL) {
+        g_warning("Could not send the layout to Home Assistant: %s",
+                  error->message);
+    } else if (status_code < 200 || status_code >= 300) {
+        g_warning("Home Assistant refused the layout copy with status %u",
+                  status_code);
+    }
+}
+
+static gboolean send_layout_backup(PanelApplication *application,
+                                   const PanelGrid *grid)
+{
+    gchar *path = layout_backup_path(application);
+    gchar *json = panel_grid_to_json(grid);
+    /* Opaque on the far side: Home Assistant stores these bytes and hands
+     * them back without ever parsing them, so they are not announced as
+     * JSON. */
+    gboolean sent = home_assistant_client_put_path(
+        application->client, path, json, "text/plain", backup_finished,
+        NULL, NULL);
+
+    g_free(json);
+    g_free(path);
+    return sent;
+}
+
+static const PanelLayout *editor_layout(gpointer user_data)
+{
+    PanelApplication *application = user_data;
+    return &application->config->layout;
+}
+
+/* The skin on screen, which is not the same question as what Home Assistant
+ * last said. `layout.settings` holds the first payload this panel ever read
+ * and is not refreshed, because settings are applied as they arrive rather
+ * than stored; the live answer is the one the interface was given. */
+static PanelPlayerSkin editor_skin(gpointer user_data)
+{
+    PanelApplication *application = user_data;
+    return application->config->player_skin;
+}
+
+static const PanelGrid *editor_grid(gpointer user_data)
+{
+    PanelApplication *application = user_data;
+    return application->ui != NULL ? panel_ui_grid(application->ui) : NULL;
+}
+
+/* Writes the file, puts the arrangement on screen, and sends Home Assistant
+ * its copy. The order matters: the panel's own file is the thing that must
+ * survive, so it is written first and a Home Assistant that is unreachable
+ * costs the backup and nothing else. */
+static gboolean editor_save_grid(PanelGrid *grid, gboolean *backed_up,
+                                 gchar **error_message, gpointer user_data)
+{
+    PanelApplication *application = user_data;
+
+    if (!panel_grid_save(grid, error_message))
+        return FALSE;
+
+    *backed_up = send_layout_backup(application, grid);
+    /* The interface takes ownership. The room page is one drawing area, so
+     * this is a new card list and a redraw rather than a rebuilt widget
+     * tree — and the poll cursor starts again so the new cards get states. */
+    panel_ui_set_grid(application->ui, grid);
+    application->room_poll_cursor = 0;
+    return TRUE;
+}
+
+typedef struct {
+    PanelWebRestoreReady ready;
+    gpointer request;
+} RestoreCall;
+
+static void restore_finished(guint status_code, GBytes *body,
+                             const GError *error, gpointer user_data)
+{
+    RestoreCall *call = user_data;
+    gsize length = 0;
+    const gchar *data = body != NULL ? g_bytes_get_data(body, &length) : NULL;
+
+    if (error != NULL) {
+        call->ready(NULL, error->message, call->request);
+    } else if (status_code == 404) {
+        call->ready(NULL, "Home Assistant holds no copy of this layout yet.",
+                    call->request);
+    } else if (status_code < 200 || status_code >= 300) {
+        gchar *text = g_strdup_printf(
+            "Home Assistant answered %u.", status_code);
+        call->ready(NULL, text, call->request);
+        g_free(text);
+    } else if (data == NULL || length == 0) {
+        call->ready(NULL, "The copy in Home Assistant is empty.",
+                    call->request);
+    } else {
+        gchar *document = g_strndup(data, length);
+        call->ready(document, NULL, call->request);
+        g_free(document);
+    }
+}
+
+static void restore_call_free(gpointer user_data)
+{
+    g_free(user_data);
+}
+
+static void editor_restore(PanelWebRestoreReady ready, gpointer request,
+                           gpointer user_data)
+{
+    PanelApplication *application = user_data;
+    RestoreCall *call = g_new0(RestoreCall, 1);
+    gchar *path = layout_backup_path(application);
+
+    call->ready = ready;
+    call->request = request;
+    if (!home_assistant_client_get_path(application->client, path,
+                                        restore_finished, call,
+                                        restore_call_free)) {
+        ready(NULL, "The Home Assistant URL is not usable.", request);
+        g_free(call);
+    }
+    g_free(path);
+}
+
+/* Calls select.select_option on this panel's own skin select and nothing
+ * else. The skin is not stored locally: Home Assistant owns the value and the
+ * panel adopts it on its next poll, which is the same path as changing it in
+ * Home Assistant itself. */
+static gboolean editor_select_skin(const gchar *name, gchar **error_message,
+                                   gpointer user_data)
+{
+    PanelApplication *application = user_data;
+    const gchar *entity = application->config->layout.skin_select_entity;
+
+    if (entity == NULL) {
+        *error_message = g_strdup(
+            "Home Assistant has not told this panel which entity holds the "
+            "skin.");
+        return FALSE;
+    }
+
+    gchar *json = service_json(entity, "option", name, -1);
+    gboolean called = home_assistant_client_call_service(
+        application->client, "select", "select_option", json,
+        service_finished, application);
+
+    g_free(json);
+    if (!called)
+        *error_message = g_strdup("The Home Assistant URL is not usable.");
+    return called;
+}
+
+static PanelCards *editor_cards(gpointer user_data)
+{
+    PanelApplication *application = user_data;
+    return application->cards;
+}
+
+static void card_write_finished(guint status_code, GBytes *body,
+                                const GError *error, gpointer user_data)
+{
+    PanelApplication *application = user_data;
+
+    (void)body;
+    if (error != NULL) {
+        panel_cards_write_finished(application->cards, FALSE,
+                                   "Home Assistant could not be reached.");
+        return;
+    }
+    if (status_code < 200 || status_code >= 300) {
+        gchar *text = g_strdup_printf(
+            "Home Assistant refused the change (HTTP %u).", status_code);
+        panel_cards_write_finished(application->cards, FALSE, text);
+        g_free(text);
+        return;
+    }
+    /* The new name and icon arrive back the ordinary way, in the next config
+     * poll, because Home Assistant owns the registry and this panel only
+     * asked. Nothing is written locally, so there is nothing to redraw
+     * here. */
+    panel_cards_write_finished(application->cards, TRUE, "");
+}
+
+/* Asks Home Assistant to store the display name and the icon of one registry
+ * element, and nothing else. The rid is one this panel is already drawing —
+ * panel_web checked before calling — the name has already been through
+ * panel_card_name_normalize, and the icon is one the published catalog
+ * carries. The integration checks all three again, because it is the side
+ * that owns the registry.
+ *
+ * A NULL argument means "leave that one alone", and it is left out of the
+ * body rather than sent empty: an empty name means "use the Home Assistant
+ * entity's own name", so the two could not share a spelling. */
+static gboolean editor_write_card(const gchar *rid, const gchar *name,
+                                  const gchar *icon, gchar **error_message,
+                                  gpointer user_data)
+{
+    PanelApplication *application = user_data;
+
+    if (application->config->panel_id == NULL ||
+        *application->config->panel_id == '\0') {
+        *error_message = g_strdup(
+            "This panel is not paired with Home Assistant, so the change "
+            "was not saved.");
+        return FALSE;
+    }
+
+    JsonBuilder *builder = json_builder_new();
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "rid");
+    json_builder_add_string_value(builder, rid);
+    if (name != NULL) {
+        json_builder_set_member_name(builder, "name");
+        json_builder_add_string_value(builder, name);
+    }
+    if (icon != NULL) {
+        json_builder_set_member_name(builder, "icon");
+        json_builder_add_string_value(builder, icon);
+    }
+    json_builder_end_object(builder);
+
+    gchar *json = json_builder_to_string(builder);
+    gchar *escaped = g_uri_escape_string(application->config->panel_id, NULL,
+                                         TRUE);
+    gchar *path = g_strdup_printf("/api/media_controller/panel_card/%s",
+                                  escaped);
+
+    panel_cards_write_started(application->cards);
+    gboolean sent = home_assistant_client_post_path(
+        application->client, path, json, card_write_finished, application,
+        NULL);
+
+    g_free(path);
+    g_free(escaped);
+    g_free(json);
+    g_object_unref(builder);
+
+    if (!sent) {
+        panel_cards_write_finished(application->cards, FALSE,
+                                   "The Home Assistant URL is not usable.");
+        *error_message = g_strdup("The Home Assistant URL is not usable.");
+    }
+    return sent;
+}
+
+static gchar *editor_icon_preview_base(gpointer user_data)
+{
+    PanelApplication *application = user_data;
+    if (application->client == NULL)
+        return g_strdup("");
+    return home_assistant_client_resolve_url(application->client,
+        "/api/media_controller/icon-preview/");
+}
+
+static void start_editor(PanelApplication *application)
+{
+    static const PanelWebCallbacks CALLBACKS = {
+        .layout = editor_layout,
+        .skin = editor_skin,
+        .grid = editor_grid,
+        .save_grid = editor_save_grid,
+        .restore = editor_restore,
+        .select_skin = editor_select_skin,
+        .cards = editor_cards,
+        .icon_preview_base = editor_icon_preview_base,
+        .write_card = editor_write_card
+    };
+    gchar *failure = NULL;
+
+    if (application->web != NULL || application->config->web_port == 0)
+        return;
+
+    application->web = panel_web_new(application->config->web_port,
+                                     &CALLBACKS, application, &failure);
+    if (application->web == NULL) {
+        /* Not fatal, and deliberately not shown on the status line: the room
+         * page is fully usable without an editor, and a warning that never
+         * clears would sit over the music. */
+        g_warning("The layout editor is not available: %s", failure);
+        g_free(failure);
+        return;
+    }
+    panel_ui_set_editor_url(application->ui, panel_web_url(application->web));
+    g_message("The layout editor is at %s", panel_web_url(application->web));
+}
+
 static gboolean poll_states(gpointer user_data)
 {
     PanelApplication *application = user_data;
@@ -1063,23 +2028,32 @@ static gboolean poll_states(gpointer user_data)
         return G_SOURCE_CONTINUE;
     }
 
-    start_state_request(application, application->config->layout.player_entity,
-                        POLL_REQUEST_PLAYER, 0);
-    start_state_request(application, application->config->layout.queue_entity,
-                        POLL_REQUEST_QUEUE, 0);
-    if (application->next_playlist_poll_us == 0 ||
-        now >= application->next_playlist_poll_us) {
+    /* Everything below belongs to one page, and is asked for only while that
+     * page is the one on screen. See page_is above. */
+    if (page_is(application, "player")) {
+        start_state_request(application,
+                            application->config->layout.player_entity,
+                            POLL_REQUEST_PLAYER, 0);
+    }
+    if (page_is(application, "queue")) {
+        start_state_request(application,
+                            application->config->layout.queue_entity,
+                            POLL_REQUEST_QUEUE, 0);
+    }
+    if (page_is(application, "playlists") &&
+        (application->next_playlist_poll_us == 0 ||
+         now >= application->next_playlist_poll_us)) {
         start_state_request(application,
                             application->config->layout.playlists_entity,
                             POLL_REQUEST_PLAYLISTS, 0);
         application->next_playlist_poll_us =
             now + (gint64)application->config->playlist_poll_interval_ms * 1000;
     }
-    for (guint i = 0; i < application->config->layout.room_count; i++) {
-        start_state_request(application,
-                            application->config->layout.rooms[i].entity,
-                            POLL_REQUEST_ROOM, i);
+    if (page_is(application, "room")) {
+        poll_room_cards(application);
+        maybe_poll_forecast(application, now);
     }
+    maybe_fetch_card_art(application, now);
 
     /* Every request was rejected before it started, so no callback will run
      * to report the outcome. */
@@ -1126,6 +2100,16 @@ static void report_status(PanelApplication *application)
      * running a build older than the contract the integration speaks. */
     json_builder_set_member_name(builder, "contract_version");
     json_builder_add_int_value(builder, T560_PANEL_CONTRACT_VERSION);
+    /* Where this panel's own layout editor answers, so that Home Assistant
+     * can offer it on the panel's device page: the address is on the tablet
+     * and nowhere else, because the port is a local setting and the routable
+     * interface is the tablet's to know. A panel whose editor is switched
+     * off has no address, sends nothing, and the link disappears. */
+    const gchar *editor_url = panel_web_url(application->web);
+    if (editor_url != NULL) {
+        json_builder_set_member_name(builder, "editor_url");
+        json_builder_add_string_value(builder, editor_url);
+    }
     json_builder_set_member_name(builder, "page");
     json_builder_add_string_value(builder, application->current_page);
     json_builder_set_member_name(builder, "uptime_seconds");
@@ -1247,6 +2231,7 @@ static PanelApplication *panel_application_new(void)
     application->queue_ids = g_ptr_array_new_with_free_func(g_free);
     application->playlist_names = g_ptr_array_new_with_free_func(g_free);
     application->playlist_uris = g_ptr_array_new_with_free_func(g_free);
+    application->cards = panel_cards_new();
     return application;
 }
 
@@ -1263,7 +2248,11 @@ static void panel_application_free(PanelApplication *application)
     if (application->config_reload_source != 0)
         g_source_remove(application->config_reload_source);
     g_clear_object(&application->config_monitor);
+    /* Before the interface: a request in flight calls back into it. */
+    panel_web_free(application->web);
     home_assistant_client_free(application->client);
+    /* After the client: a download in flight writes into it. */
+    panel_cards_free(application->cards);
     panel_ui_free(application->ui);
     app_config_free(application->config);
     g_ptr_array_unref(application->queue_titles);
@@ -1413,6 +2402,8 @@ static void start_panel(PanelApplication *application)
     panel_ui_set_skin(application->ui, application->config->player_skin);
     start_header_updates(application);
     start_config_monitor(application);
+    /* Last, because it needs the interface it hands its URL to. */
+    start_editor(application);
 }
 
 static void activate(GtkApplication *gtk_application, gpointer user_data)

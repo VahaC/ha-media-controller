@@ -32,6 +32,165 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(capabilities["controls"], ("toggle",))
         self.assertNotIn("min_kelvin", capabilities)
 
+    def test_a_domain_with_no_card_yet_gets_no_controls(self) -> None:
+        # `weather` and `sensor` are drawn as readings rather than controls,
+        # so they keep the empty list even with their blocks; `media_player`
+        # is a group no longer offered and stands for any domain that reaches
+        # this rule by accident. All must produce no controls rather than a
+        # toggle nothing honours.
+        for domain in ("media_player", "weather", "sensor"):
+            with self.subTest(domain=domain):
+                self.assertEqual(
+                    profiles.normalize_capabilities(domain, {})["controls"],
+                    (),
+                )
+
+    def test_sensor_is_a_reading_not_a_control(self) -> None:
+        # No attribute a sensor reports — neither its unit nor its device
+        # class — is a capability a card could act on, so none of it may
+        # leak into the payload beside the empty control list.
+        capabilities = profiles.normalize_capabilities(
+            "sensor",
+            {"unit_of_measurement": "°C", "device_class": "temperature"},
+        )
+        self.assertEqual(capabilities["controls"], ())
+        for key in (
+            "min_kelvin",
+            "max_kelvin",
+            "min_temp",
+            "max_temp",
+            "target_temp_step",
+        ):
+            with self.subTest(key=key):
+                self.assertNotIn(key, capabilities)
+
+    def test_the_drawable_domains_are_named(self) -> None:
+        # Contract version 7 added climate and cover to the two original
+        # actionable domains; `fan` joined later without moving the version,
+        # the same way its group did. Weather and sensors are read-only
+        # blocks and stay out.
+        self.assertEqual(
+            profiles.CARD_DOMAINS,
+            ("light", "switch", "climate", "cover", "fan"),
+        )
+
+    def test_a_cover_that_opens_closes_stops_and_positions(self) -> None:
+        capabilities = profiles.normalize_capabilities(
+            "cover", {"supported_features": 1 | 2 | 4 | 8}
+        )
+        self.assertEqual(
+            capabilities["controls"], ("toggle", "position", "stop")
+        )
+        # A position is a percentage, so a cover sends no bounds of its own.
+        self.assertNotIn("min_temp", capabilities)
+        self.assertNotIn("min_kelvin", capabilities)
+
+    def test_a_cover_that_only_opens_cannot_toggle(self) -> None:
+        # `cover.toggle` decides between opening and closing from the state,
+        # so a cover that cannot do both would be given a control that works
+        # once and then refuses.
+        capabilities = profiles.normalize_capabilities(
+            "cover", {"supported_features": 1}
+        )
+        self.assertEqual(capabilities["controls"], ())
+
+    def test_a_cover_without_stop_or_position_only_toggles(self) -> None:
+        capabilities = profiles.normalize_capabilities(
+            "cover", {"supported_features": 1 | 2}
+        )
+        self.assertEqual(capabilities["controls"], ("toggle",))
+
+    def test_a_cover_that_reports_no_features_has_no_controls(self) -> None:
+        for attributes in ({}, {"supported_features": None}):
+            with self.subTest(attributes=attributes):
+                self.assertEqual(
+                    profiles.normalize_capabilities("cover", attributes)[
+                        "controls"
+                    ],
+                    (),
+                )
+
+    def test_a_position_only_cover_keeps_its_slider(self) -> None:
+        # An awning that reports SET_POSITION and neither open nor close is
+        # unusual, but the slider is still the whole of what it can do.
+        capabilities = profiles.normalize_capabilities(
+            "cover", {"supported_features": 4}
+        )
+        self.assertEqual(capabilities["controls"], ("position",))
+
+    def test_a_fan_with_a_speed_toggles_and_sweeps_it(self) -> None:
+        # SET_SPEED is bit 1. A fan that has it gets both controls, and the
+        # speed sits after the toggle in canonical order.
+        capabilities = profiles.normalize_capabilities(
+            "fan", {"supported_features": 1}
+        )
+        self.assertEqual(
+            capabilities["controls"], ("toggle", "percentage")
+        )
+
+    def test_a_toggle_only_fan_gets_no_speed_control(self) -> None:
+        # The case that matters: a fan exposed as a switch until now toggled
+        # with no slider, and a native fan that reports no SET_SPEED must go
+        # on doing exactly that rather than gain a control that moves nothing.
+        for attributes in (
+            {},
+            None,
+            {"supported_features": 0},
+            {"supported_features": None},
+            {"supported_features": "nonsense"},
+            {"supported_features": 2 | 8},  # oscillate + direction, no speed
+        ):
+            with self.subTest(attributes=attributes):
+                self.assertEqual(
+                    profiles.normalize_capabilities("fan", attributes)[
+                        "controls"
+                    ],
+                    ("toggle",),
+                )
+
+    def test_a_fan_reports_its_speed_step_when_it_has_rungs(self) -> None:
+        capabilities = profiles.normalize_capabilities(
+            "fan", {"supported_features": 1, "percentage_step": 33}
+        )
+        self.assertEqual(capabilities["percentage_step"], 33)
+
+    def test_a_fan_speed_step_is_a_whole_percent_in_range(self) -> None:
+        # Home Assistant derives it from the speed count, so a real one is
+        # 1..100. A fractional value is rounded; anything outside the range
+        # or not a number at all is no step, and the sweep falls back to 1%.
+        self.assertEqual(
+            profiles.normalize_capabilities(
+                "fan", {"supported_features": 1, "percentage_step": 33.4}
+            )["percentage_step"],
+            33,
+        )
+        for value in (0, -5, 150, "None", True, float("nan"), None):
+            with self.subTest(value=value):
+                self.assertNotIn(
+                    "percentage_step",
+                    profiles.normalize_capabilities(
+                        "fan",
+                        {"supported_features": 1, "percentage_step": value},
+                    ),
+                )
+
+    def test_a_fan_step_never_travels_without_the_control(self) -> None:
+        # A step beside a fan that reports no SET_SPEED would be metadata for
+        # a control that is not there, the way a setpoint bound would be.
+        capabilities = profiles.normalize_capabilities(
+            "fan", {"supported_features": 0, "percentage_step": 33}
+        )
+        self.assertEqual(list(capabilities), ["controls"])
+
+    def test_a_future_fan_control_is_ignored_not_mishandled(self) -> None:
+        # Preset modes, oscillation and direction set higher bits. A fan that
+        # supports them alongside a speed resolves exactly as if they were
+        # absent, and one that supports only them is a plain toggle.
+        capabilities = profiles.normalize_capabilities(
+            "fan", {"supported_features": 1 | 2 | 4 | 8 | 16}
+        )
+        self.assertEqual(capabilities["controls"], ("toggle", "percentage"))
+
     def test_onoff_light_has_no_brightness(self) -> None:
         capabilities = profiles.normalize_capabilities(
             "light", {"supported_color_modes": ["onoff"]}
@@ -142,60 +301,289 @@ class CapabilityTests(unittest.TestCase):
         )
 
 
-class ProfileTests(unittest.TestCase):
-    """Verify the per-slot constraints of each client."""
+class ClimateTests(unittest.TestCase):
+    """Contract version 7: what a thermostat is told it can be asked to do."""
 
-    def test_esp32_slot_domains_are_fixed(self) -> None:
-        self.assertEqual(profiles.ESP32_S3.slot_count, 4)
-        self.assertEqual(profiles.ESP32_S3.spec(1).domains, ("light",))
-        self.assertEqual(profiles.ESP32_S3.spec(3).domains, ("switch",))
+    HEAT_COOL = {
+        "hvac_modes": ["off", "heat", "cool"],
+        "supported_features": 1 | 16,
+        "min_temp": 16,
+        "max_temp": 30,
+        "target_temp_step": 0.5,
+    }
 
-    def test_esp32_switch_slot_cannot_dim(self) -> None:
-        # Buttons 3 and 4 have no long-press brightness action in the firmware.
-        controls = profiles.limit_controls(
-            ("toggle", "brightness", "color_temp"), profiles.ESP32_S3.spec(3)
+    def test_a_thermostat_that_can_be_turned_off_and_set(self) -> None:
+        capabilities = profiles.normalize_capabilities(
+            "climate", self.HEAT_COOL
         )
-        self.assertEqual(controls, ("toggle",))
+        self.assertEqual(
+            capabilities["controls"], ("toggle", "target_temperature")
+        )
+        self.assertEqual(capabilities["min_temp"], 16.0)
+        self.assertEqual(capabilities["max_temp"], 30.0)
+        self.assertEqual(capabilities["target_temp_step"], 0.5)
 
-    def test_esp32_light_slot_drops_colour_temperature(self) -> None:
+    def test_off_in_the_modes_is_what_toggle_is_claimed_on(self) -> None:
+        # Many integrations never set the TURN_ON/TURN_OFF feature bits and
+        # list `off` instead, which is what climate.turn_off acts on.
+        capabilities = profiles.normalize_capabilities(
+            "climate", {"hvac_modes": ["off", "heat"], "supported_features": 0}
+        )
+        self.assertEqual(capabilities["controls"], ("toggle",))
+
+    def test_the_explicit_feature_bits_also_claim_toggle(self) -> None:
+        capabilities = profiles.normalize_capabilities(
+            "climate", {"hvac_modes": ["heat"], "supported_features": 128 | 256}
+        )
+        self.assertEqual(capabilities["controls"], ("toggle",))
+
+    def test_a_thermostat_that_cannot_be_turned_off_gets_no_toggle(
+        self,
+    ) -> None:
+        capabilities = profiles.normalize_capabilities(
+            "climate", {"hvac_modes": ["heat"], "supported_features": 1}
+        )
+        self.assertEqual(capabilities["controls"], ("target_temperature",))
+
+    def test_a_high_and_low_pair_is_not_a_setpoint(self) -> None:
+        # TARGET_TEMPERATURE_RANGE alone has no single number a card could
+        # move, and writing the wrong field would be worse than drawing none.
+        capabilities = profiles.normalize_capabilities(
+            "climate", {"hvac_modes": ["off", "heat"], "supported_features": 2}
+        )
+        self.assertEqual(capabilities["controls"], ("toggle",))
+        self.assertNotIn("min_temp", capabilities)
+
+    def test_a_thermostat_with_neither_gets_nothing(self) -> None:
+        capabilities = profiles.normalize_capabilities("climate", {})
+        self.assertEqual(capabilities["controls"], ())
+        self.assertNotIn("min_temp", capabilities)
+
+    def test_bounds_fall_back_when_the_entity_reports_none(self) -> None:
+        capabilities = profiles.normalize_capabilities(
+            "climate", {"hvac_modes": ["off"], "supported_features": 1}
+        )
+        self.assertEqual(capabilities["min_temp"], 7.0)
+        self.assertEqual(capabilities["max_temp"], 35.0)
+        self.assertEqual(capabilities["target_temp_step"], 0.5)
+
+    def test_an_inverted_range_falls_back(self) -> None:
+        capabilities = profiles.normalize_capabilities(
+            "climate",
+            {
+                "hvac_modes": ["off"],
+                "supported_features": 1,
+                "min_temp": 30,
+                "max_temp": 16,
+                "target_temp_step": 0,
+            },
+        )
+        self.assertEqual(capabilities["min_temp"], 7.0)
+        self.assertEqual(capabilities["max_temp"], 35.0)
+        self.assertEqual(capabilities["target_temp_step"], 0.5)
+
+    def test_the_bounds_carry_no_unit(self) -> None:
+        # A house configured in Fahrenheit reports 45 to 95 and the
+        # integration converts nothing: the payload names no unit at all.
+        capabilities = profiles.normalize_capabilities(
+            "climate",
+            {
+                "hvac_modes": ["off"],
+                "supported_features": 1,
+                "min_temp": 45,
+                "max_temp": 95,
+                "target_temp_step": 1,
+            },
+        )
+        self.assertEqual(capabilities["min_temp"], 45.0)
+        self.assertEqual(capabilities["max_temp"], 95.0)
+
+    def test_an_unusable_feature_value_is_no_features(self) -> None:
+        for value in (None, "many", True):
+            with self.subTest(value=value):
+                capabilities = profiles.normalize_capabilities(
+                    "climate", {"supported_features": value}
+                )
+                self.assertEqual(capabilities["controls"], ())
+
+    def test_the_setpoint_is_last_in_the_canonical_order(self) -> None:
+        self.assertEqual(
+            profiles.order_controls(
+                ["target_temperature", "toggle", "brightness"]
+            ),
+            ("toggle", "brightness", "target_temperature"),
+        )
+
+    def test_both_panels_draw_a_thermostat(self) -> None:
+        for profile in profiles.PANEL_PROFILES:
+            with self.subTest(profile=profile.slug):
+                self.assertEqual(
+                    profiles.limit_controls(
+                        ("toggle", "target_temperature"), profile
+                    ),
+                    ("toggle", "target_temperature"),
+                )
+
+    def test_a_source_draws_no_thermostat_because_it_draws_nothing(
+        self,
+    ) -> None:
+        self.assertEqual(
+            profiles.limit_controls(
+                ("toggle", "target_temperature"), profiles.SOURCE
+            ),
+            (),
+        )
+
+    def test_the_signature_ignores_a_room_that_warms_up(self) -> None:
+        # A thermostat's own numbers move all day. Folding them in would
+        # rebuild the payload of every panel in the house every few minutes.
+        warm = dict(self.HEAT_COOL, current_temperature=21.5, temperature=22)
+        warmer = dict(self.HEAT_COOL, current_temperature=23.0, temperature=24)
+        self.assertEqual(
+            profiles.capability_signature(warm),
+            profiles.capability_signature(warmer),
+        )
+
+    def test_the_signature_notices_a_new_capability(self) -> None:
+        self.assertNotEqual(
+            profiles.capability_signature(self.HEAT_COOL),
+            profiles.capability_signature(
+                dict(self.HEAT_COOL, supported_features=1 | 16 | 2)
+            ),
+        )
+
+    def test_the_signature_notices_new_bounds(self) -> None:
+        self.assertNotEqual(
+            profiles.capability_signature(self.HEAT_COOL),
+            profiles.capability_signature(dict(self.HEAT_COOL, max_temp=28)),
+        )
+
+    def test_the_signature_notices_a_mode_appearing(self) -> None:
+        self.assertNotEqual(
+            profiles.capability_signature(self.HEAT_COOL),
+            profiles.capability_signature(
+                dict(self.HEAT_COOL, hvac_modes=["heat", "cool"])
+            ),
+        )
+
+
+class ProfileTests(unittest.TestCase):
+    """Verify what each client is allowed to draw."""
+
+    def test_no_profile_has_slots_of_any_kind(self) -> None:
+        # Contract version 9 removed them along with the classic firmware.
+        # A profile that grew a `slots` field again would be that firmware
+        # coming back, so this checks the attribute is absent rather than
+        # empty.
+        for name in ("SlotSpec", "ESP32_S3", "CONTROLLER_PROFILE"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(profiles, name))
+        for profile in profiles.PROFILES.values():
+            with self.subTest(profile=profile.slug):
+                self.assertFalse(hasattr(profile, "slots"))
+                self.assertFalse(hasattr(profile, "slot_count"))
+                self.assertFalse(hasattr(profile, "spec"))
+
+    def test_paired_esp32_dims_every_registry_element_but_drops_colour_temp(
+        self,
+    ) -> None:
+        # The firmware has buttons and a brightness long-press, and no
+        # control to set a colour temperature with. The ceiling is the
+        # profile's now that there are no per-slot specifications.
         controls = profiles.limit_controls(
-            ("toggle", "brightness", "color_temp"), profiles.ESP32_S3.spec(1)
+            ("toggle", "brightness", "color_temp"),
+            profiles.ESP32_S3_PANEL,
         )
         self.assertEqual(controls, ("toggle", "brightness"))
 
-    def test_paired_esp32_slot_takes_either_domain(self) -> None:
-        # The paired firmware learns a slot's domain at runtime, so nothing
-        # ties button 1 to a light or button 3 to a switch any more.
-        self.assertEqual(profiles.ESP32_S3_PANEL.slot_count, 4)
-        for index in range(1, 5):
-            self.assertEqual(
-                profiles.ESP32_S3_PANEL.spec(index).domains,
-                ("light", "switch"),
-            )
+    def test_paired_esp32_now_draws_a_cover_in_full(self) -> None:
+        # `position` and `stop` were stripped by this profile until the
+        # firmware had a card for them. They cost the two gestures a blind
+        # does not otherwise spend: the long press, which has no brightness
+        # or setpoint to sweep on a cover, and the tap, which is free while
+        # the blind is travelling.
+        controls = profiles.limit_controls(
+            ("toggle", "position", "stop"),
+            profiles.ESP32_S3_PANEL,
+        )
+        self.assertEqual(controls, ("toggle", "position", "stop"))
 
-    def test_paired_esp32_dims_every_slot_but_drops_colour_temp(self) -> None:
-        for index in range(1, 5):
-            controls = profiles.limit_controls(
+    def test_the_colour_temperature_gesture_is_still_the_one_that_is_spent(
+        self,
+    ) -> None:
+        # A cover's two controls arriving does not mean the ceiling stopped
+        # being a ceiling: colour temperature would need the long press a
+        # lamp already spends on brightness, and there is still no third
+        # gesture to give it.
+        self.assertNotIn("color_temp", profiles.ESP32_S3_PANEL.controls)
+        self.assertEqual(
+            profiles.limit_controls(
                 ("toggle", "brightness", "color_temp"),
-                profiles.ESP32_S3_PANEL.spec(index),
-            )
-            self.assertEqual(controls, ("toggle", "brightness"))
+                profiles.ESP32_S3_PANEL,
+            ),
+            ("toggle", "brightness"),
+        )
 
-    def test_paired_esp32_is_a_panel_and_the_classic_one_is_not(self) -> None:
+    def test_both_panels_draw_every_control_a_cover_can_carry(self) -> None:
+        for profile in profiles.PANEL_PROFILES:
+            with self.subTest(profile=profile.slug):
+                self.assertEqual(
+                    profiles.limit_controls(
+                        ("toggle", "position", "stop"), profile
+                    ),
+                    ("toggle", "position", "stop"),
+                )
+
+    def test_both_panels_draw_a_fan_toggle_and_its_speed(self) -> None:
+        # A fan spends the same two gestures a light does: a tap toggles it
+        # and the long press sweeps its speed. Neither panel strips either.
+        for profile in profiles.PANEL_PROFILES:
+            with self.subTest(profile=profile.slug):
+                self.assertEqual(
+                    profiles.limit_controls(
+                        ("toggle", "percentage"), profile
+                    ),
+                    ("toggle", "percentage"),
+                )
+
+    def test_a_source_is_a_profile_but_not_a_panel(self) -> None:
         self.assertIn(profiles.ESP32_S3_PANEL, profiles.PANEL_PROFILES)
-        self.assertNotIn(profiles.ESP32_S3, profiles.PANEL_PROFILES)
-        self.assertIs(profiles.CONTROLLER_PROFILE, profiles.ESP32_S3)
+        self.assertNotIn(profiles.SOURCE, profiles.PANEL_PROFILES)
+        self.assertIs(profiles.PROFILES["source"], profiles.SOURCE)
         self.assertIs(
             profiles.panel_profile("esp32_s3_panel"),
             profiles.ESP32_S3_PANEL,
         )
 
     def test_t560_keeps_the_full_control_set(self) -> None:
-        self.assertEqual(profiles.T560.slot_count, 6)
+        self.assertEqual(profiles.T560.entity_limit, 100)
         controls = profiles.limit_controls(
-            ("toggle", "brightness", "color_temp"), profiles.T560.spec(6)
+            ("toggle", "brightness", "color_temp"), profiles.T560
         )
         self.assertEqual(controls, ("toggle", "brightness", "color_temp"))
+
+    def test_no_profile_offers_a_control_that_is_not_in_the_vocabulary(
+        self,
+    ) -> None:
+        """The closed list of docs/CONTRACT.md, in code."""
+        for profile in profiles.PROFILES.values():
+            with self.subTest(profile=profile.slug):
+                self.assertTrue(
+                    set(profile.controls) <= set(profiles.CONTROL_ORDER)
+                )
+
+    def test_only_a_panel_has_a_registry(self) -> None:
+        self.assertFalse(profiles.SOURCE.has_registry)
+        self.assertEqual(profiles.SOURCE.entity_limit, 0)
+        for profile in profiles.PANEL_PROFILES:
+            with self.subTest(profile=profile.slug):
+                self.assertTrue(profile.has_registry)
+
+    def test_the_two_panel_limits_differ(self) -> None:
+        # A tablet caches the payload to a file; an ESP32 parses it on the
+        # device with no JSON library. The numbers answer different questions.
+        self.assertEqual(profiles.T560.entity_limit, 100)
+        self.assertEqual(profiles.ESP32_S3_PANEL.entity_limit, 64)
 
     def test_controls_are_ordered_canonically(self) -> None:
         self.assertEqual(
@@ -203,11 +591,11 @@ class ProfileTests(unittest.TestCase):
             ("toggle", "color_temp"),
         )
 
-    def test_out_of_range_slot_has_no_spec(self) -> None:
-        self.assertIsNone(profiles.ESP32_S3.spec(5))
-
     def test_panel_profile_falls_back(self) -> None:
         self.assertIs(profiles.panel_profile(None), profiles.T560)
+        # A slug that names something real but not a panel: the source, and
+        # the classic controller profile that no longer exists at all.
+        self.assertIs(profiles.panel_profile("source"), profiles.T560)
         self.assertIs(profiles.panel_profile("esp32_s3"), profiles.T560)
         self.assertIs(profiles.panel_profile("t560"), profiles.T560)
 
@@ -219,10 +607,10 @@ if __name__ == "__main__":
 class SkinTests(unittest.TestCase):
     """Every client offers its own layouts, and only its own."""
 
-    def test_a_client_that_draws_one_interface_offers_no_skins(self) -> None:
-        # The classic ESP32 is a controller, not a panel: it applies nothing
-        # at runtime and is never sent a settings block at all.
-        self.assertEqual(profiles.ESP32_S3.skins, ())
+    def test_something_that_draws_nothing_offers_no_skins(self) -> None:
+        # A source is not a client: it applies nothing at runtime and is
+        # never sent a settings block at all.
+        self.assertEqual(profiles.SOURCE.skins, ())
 
     def test_each_panel_offers_its_own_layouts(self) -> None:
         self.assertEqual(profiles.T560.skins, ("modern", "cassette"))
@@ -230,6 +618,11 @@ class SkinTests(unittest.TestCase):
             profiles.ESP32_S3_PANEL.skins,
             ("classic", "minimal_ring", "cover_card"),
         )
+
+    def test_each_panel_offers_only_supported_screen_rotations(self) -> None:
+        self.assertEqual(profiles.T560.rotations, (0, 180))
+        self.assertEqual(profiles.ESP32_S3_PANEL.rotations, (0, 90, 180, 270))
+        self.assertEqual(profiles.SOURCE.rotations, ())
 
     def test_a_client_does_not_know_another_client_s_layouts(self) -> None:
         self.assertTrue(profiles.T560.knows_skin("cassette"))
@@ -280,7 +673,16 @@ class UpdateKindTests(unittest.TestCase):
                     self.assertTrue(issues[key]["description"])
 
     def test_the_repair_texts_use_only_offered_placeholders(self) -> None:
-        offered = {"name", "panel_contract", "integration_contract"}
+        # Every one of these is passed by async_update_panel_issue in
+        # compatibility.py. `installer_url` is there because Home Assistant
+        # refuses a literal address in a translation value; see
+        # tests/test_translation_urls.py.
+        offered = {
+            "name",
+            "panel_contract",
+            "integration_contract",
+            "installer_url",
+        }
         for key, issue in self._strings().items():
             with self.subTest(key=key):
                 used = set(

@@ -17,7 +17,7 @@ The other direction — a new panel against an old integration — cannot be
 reported here at all, because an old integration is by definition a build
 without this file in it. Each panel notices that one itself and says so where
 its own user looks: the tablet on its status line, in `update_config` in
-`clients/t560/src/application.c`, and the paired firmware in its ESPHome log,
+`clients/t560/src/application.c`, and the ESP32 panel in its serial log,
 in `ui_load_room_config` in `firmware/media-controller-paired.yaml`.
 
 The rule being applied lives in `contract.py`, which has no Home Assistant
@@ -33,7 +33,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
 
-from .const import CONF_PROFILE, DOMAIN
+from .const import CONF_PROFILE, DOMAIN, INSTALLER_URL
 from .contract import (
     CONTRACT_VERSION,
     PANEL_CONTRACT_OK,
@@ -75,6 +75,7 @@ def async_update_panel_issue(
     *,
     loaded_at: float,
     now: float | None = None,
+    update_offered: bool = False,
 ) -> None:
     """Raise or clear the repair issue for one panel's build.
 
@@ -83,6 +84,19 @@ def async_update_panel_issue(
     clearing on undecided would make a real issue disappear for ten minutes
     after every restart and then come back, which reads as a bug rather than
     as a finding.
+
+    `update_offered` is what keeps this from saying the same thing twice. A
+    paired ESP32 panel now has a firmware update entity, and when that entity
+    is holding out a build the panel can install, the entity *is* the report:
+    it names the same defect and it has a button. This issue then steps
+    aside. It does not step aside merely because the entity exists — a panel
+    on an old contract with no newer build published, or with one held back
+    because the integration is older still, would otherwise be behind with
+    nothing anywhere saying so. See `update.py`.
+
+    The never-reported case is never suppressed, whatever is on offer. A
+    panel that has not spoken has no version to compare, so the update entity
+    has nothing to say about it, and this issue is the only thing that does.
     """
     device = dr.async_get(hass).async_get_device(
         identifiers={(DOMAIN, entry.entry_id)}
@@ -108,6 +122,12 @@ def async_update_panel_issue(
         return
 
     reported = state.status.contract_version
+    if reported and update_offered:
+        # The panel said which contract it speaks, it is behind, and there is
+        # a build waiting on its own entity. One statement of one defect.
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+
     kind = panel_profile(entry.data.get(CONF_PROFILE)).update_kind
     ir.async_create_issue(
         hass,
@@ -127,6 +147,9 @@ def async_update_panel_issue(
             "name": entry.title,
             "panel_contract": str(reported),
             "integration_contract": str(CONTRACT_VERSION),
+            # Only the firmware wordings use it, and an unused placeholder
+            # costs nothing; passing it for both keeps this one dictionary.
+            "installer_url": INSTALLER_URL,
         },
         learn_more_url=DOCUMENTATION_URL.get(
             kind, DOCUMENTATION_URL[UPDATE_KIND_FIRMWARE]

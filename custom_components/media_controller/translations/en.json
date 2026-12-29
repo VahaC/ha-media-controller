@@ -8,7 +8,7 @@
         "description": "What are you adding?",
         "menu_options": {
           "controller": "Media player source — a Music Assistant player for panels to play from",
-          "panel": "Panel — only if it did not appear as a discovered device"
+          "install_firmware": "Install firmware on a new ESP32-S3 panel — a browser and a USB cable"
         }
       },
       "controller": {
@@ -18,59 +18,58 @@
           "player_entity": "Music Assistant player"
         }
       },
-      "panel": {
-        "title": "Add a panel",
-        "description": "A panel normally appears on its own once it announces itself on the network. Add it by hand only when it cannot. The panel ID must match the one the device announces; a panel writes its own to panel-id on first run.",
-        "data": {
-          "profile": "Device type",
-          "panel_id": "Panel ID",
-          "name": "Name"
-        }
+      "install_firmware": {
+        "title": "Install a new panel",
+        "description": "A new ESP32-S3 panel is installed from a web page, over USB. No ESPHome, no YAML and no configuration file.\n\n1. Open {installer_url} in desktop Chrome, Edge or Opera — the browser talks to the board directly, so the page has to be open on the computer the panel is plugged into.\n2. Connect the panel with a USB-C data cable, press **Connect**, then **Install**.\n3. Enter your Wi-Fi on the same page when the install finishes. The credentials go down the cable and are never sent anywhere.\n\nThe panel then shows a six-digit code and appears here as a discovered device by itself. Nothing else has to be added by hand."
       },
       "pair": {
         "title": "Pair the panel",
-        "description": "{name} is showing a six-digit code on its screen. Type it here first: Home Assistant hands the panel an access token of its own, and nothing else is asked until the panel has answered. Nothing has to be typed on the panel.",
+        "description": "{name} is showing a six-digit code on its screen. Type it here first: Home Assistant hands the panel an access token of its own, and nothing else is asked until the panel has answered. Nothing has to be typed on the panel, and no identifier has to be read off it — the panel already said which one it is. A panel that announced itself over the network also said what kind of device it is and what it is called; one that did not is asking for both here.",
         "data": {
-          "pairing_code": "Pairing code"
+          "pairing_code": "Pairing code",
+          "profile": "Device type",
+          "name": "Name"
         }
       },
       "controller_link": {
         "title": "Media player source",
-        "description": "{name} is paired. It is a {profile} and drives up to {slot_count} room controls. Choose the media player source it plays from.",
+        "description": "{name} is paired. It is a {profile} and draws up to {entity_limit} room entities. Choose the media player source it plays from.",
         "data": {
           "controller_entry_id": "Media player source"
         }
       },
       "new_controller": {
         "title": "Choose what it plays from",
-        "description": "{name} is paired. A panel plays from a media player source and there is none yet, so pick the Music Assistant player and Home Assistant will create one. Nothing else is needed: room controls are the panel's own and are chosen on the next screen.",
+        "description": "{name} is paired. A panel plays from a media player source and there is none yet, so pick the Music Assistant player and Home Assistant will create one. Nothing else is needed: room entities are the panel's own and are chosen on the next screen.",
         "data": {
           "player_entity": "Music Assistant player"
         }
       },
-      "slots": {
-        "title": "Room controls",
-        "description": "{name} is paired and is a {profile} driving up to {slot_count} room controls. Leave a slot empty to hide that tile. Labels are optional and fall back to the entity name.",
-        "data": {
-          "slot_1_entity": "Slot 1",
-          "slot_1_label": "Slot 1 label",
-          "slot_2_entity": "Slot 2",
-          "slot_2_label": "Slot 2 label",
-          "slot_3_entity": "Slot 3",
-          "slot_3_label": "Slot 3 label",
-          "slot_4_entity": "Slot 4",
-          "slot_4_label": "Slot 4 label",
-          "slot_5_entity": "Slot 5",
-          "slot_5_label": "Slot 5 label",
-          "slot_6_entity": "Slot 6",
-          "slot_6_label": "Slot 6 label"
-        }
-      },
       "reauth_confirm": {
         "title": "Pair the panel again",
-        "description": "{name} is asking for a new access token, which happens after a tablet is wiped or an ESP32 is reflashed. Type the code it is showing. Its room controls and entity IDs stay as they are; only the token is replaced.",
+        "description": "{name} is asking for a new access token, which happens after a tablet is wiped or an ESP32 is reflashed. Type the code it is showing. Its room entities and entity IDs stay as they are; only the token is replaced.",
         "data": {
           "pairing_code": "Pairing code"
+        }
+      },
+      "entities": {
+        "title": "Room entities",
+        "description": "{profile} draws one tile for every entity listed here, named as Home Assistant names it. Each list both adds and removes: an entity you clear is deleted and does not come back with the same identity. {remaining} of {entity_limit} places are free.",
+        "data": {
+          "weather": "Weather",
+          "sensors": "Sensors",
+          "lights": "Lights",
+          "switches": "Switches",
+          "fans": "Fans",
+          "climate": "Climate devices",
+          "covers": "Covers"
+        }
+      },
+      "ha_url": {
+        "title": "Where is Home Assistant?",
+        "description": "Home Assistant could not work out an address to give {name}. Enter the one the panel should use on your network, for example `http://192.168.1.10:8123`. Set an internal URL under Settings → System → Network to skip this next time.",
+        "data": {
+          "ha_url": "Home Assistant address"
         }
       }
     },
@@ -80,10 +79,17 @@
       "token_failed": "Home Assistant could not create an access token for this panel. Check the log.",
       "code_mismatch": "The panel is showing a different code. Read the six digits off the panel's screen again.",
       "pairing_timeout": "The panel did not answer. Check that it is on, on the same network, and still showing a pairing code.",
-      "controller_failed": "Home Assistant could not create the media player source. Check the log, or add one from Add device → Media player source."
+      "controller_failed": "Home Assistant could not create the media player source. Check the log, or add one from Add device → Media player source.",
+      "too_many_entities": "That is more room entities than this panel can drive. Remove some before adding others.",
+      "invalid_url": "Enter the address Home Assistant is reachable at on your network, starting with http:// or https://.",
+      "panel_already_paired": "This panel already holds an access token. Remove it from Home Assistant, or reset the panel, before pairing it again.",
+      "panel_not_ready": "The panel is still starting and has no code on screen yet. Wait for the six digits to appear and try again.",
+      "too_many_attempts": "The panel has refused too many codes and has stopped accepting them for five minutes. Read the six digits off its screen and try again after that, or restart the panel.",
+      "panel_refused": "The panel refused the request. Check the Home Assistant log and the panel's own log."
     },
     "abort": {
       "already_configured": "This device is already configured.",
+      "already_in_progress": "This panel is already waiting to be added. Finish the card that is open for it.",
       "reauth_successful": "The panel will pick up its new token within a few seconds.",
       "no_panel_id": "The panel did not announce an identifier and cannot be added automatically."
     },
@@ -93,14 +99,6 @@
   },
   "options": {
     "step": {
-      "init": {
-        "title": "Media player source",
-        "description": "What would you like to change?",
-        "menu_options": {
-          "player": "Music Assistant player",
-          "esp32_slots": "Room controls (classic-firmware ESP32 only)"
-        }
-      },
       "player": {
         "title": "Music Assistant player",
         "description": "Move this source to another Music Assistant player. Every panel that plays from it follows. The integration reloads automatically.",
@@ -108,85 +106,29 @@
           "player_entity": "Music Assistant player"
         }
       },
-      "esp32_slots": {
-        "title": "Room controls (classic-firmware ESP32 only)",
-        "description": "These four room controls are read only by an ESP32 running the classic media-controller.yaml firmware. A T560 or a paired ESP32 carries room controls of its own, set on the panel itself. The {profile} drives up to {slot_count} of them. Leave a slot empty to hide that tile. Labels are optional and fall back to the entity name.",
-        "data": {
-          "slot_1_entity": "Slot 1",
-          "slot_1_label": "Slot 1 label",
-          "slot_2_entity": "Slot 2",
-          "slot_2_label": "Slot 2 label",
-          "slot_3_entity": "Slot 3",
-          "slot_3_label": "Slot 3 label",
-          "slot_4_entity": "Slot 4",
-          "slot_4_label": "Slot 4 label"
-        }
-      },
-      "slots": {
+      "panel_init": {
         "title": "Panel options",
-        "description": "Choose the media player source {name} plays from and remap its room controls. It is a {profile} driving up to {slot_count} of them. Leave a slot empty to hide that tile. Labels are optional and fall back to the entity name. The panel keeps its token and its entity IDs.",
+        "description": "Everything {name} is configured with, on one page. It is a {profile} and draws one tile for every entity listed below, named as Home Assistant names it; {remaining} of {entity_limit} places are free. Each list both adds and removes: an entity you clear is deleted and does not come back with the same identity.",
         "data": {
           "controller_entry_id": "Media player source",
-          "slot_1_entity": "Slot 1",
-          "slot_1_label": "Slot 1 label",
-          "slot_2_entity": "Slot 2",
-          "slot_2_label": "Slot 2 label",
-          "slot_3_entity": "Slot 3",
-          "slot_3_label": "Slot 3 label",
-          "slot_4_entity": "Slot 4",
-          "slot_4_label": "Slot 4 label",
-          "slot_5_entity": "Slot 5",
-          "slot_5_label": "Slot 5 label",
-          "slot_6_entity": "Slot 6",
-          "slot_6_label": "Slot 6 label"
+          "weather": "Weather",
+          "sensors": "Sensors",
+          "lights": "Lights",
+          "switches": "Switches",
+          "fans": "Fans",
+          "climate": "Climate devices",
+          "covers": "Covers"
         }
       }
     },
     "error": {
       "not_music_assistant": "Select a media player provided by Music Assistant.",
-      "already_configured": "This Music Assistant player already has a media player source."
+      "already_configured": "This Music Assistant player already has a media player source.",
+      "too_many_entities": "That is more room entities than this panel can drive. Remove some before adding others."
     }
   },
   "entity": {
-    "light": {
-      "slot_1": {
-        "name": "Slot 1"
-      },
-      "slot_2": {
-        "name": "Slot 2"
-      },
-      "slot_3": {
-        "name": "Slot 3"
-      },
-      "slot_4": {
-        "name": "Slot 4"
-      },
-      "slot_5": {
-        "name": "Slot 5"
-      },
-      "slot_6": {
-        "name": "Slot 6"
-      }
-    },
     "switch": {
-      "slot_1": {
-        "name": "Slot 1"
-      },
-      "slot_2": {
-        "name": "Slot 2"
-      },
-      "slot_3": {
-        "name": "Slot 3"
-      },
-      "slot_4": {
-        "name": "Slot 4"
-      },
-      "slot_5": {
-        "name": "Slot 5"
-      },
-      "slot_6": {
-        "name": "Slot 6"
-      },
       "screen": {
         "name": "Screen"
       }
@@ -215,6 +157,54 @@
       },
       "temperature": {
         "name": "Temperature"
+      },
+      "heap_free": {
+        "name": "Heap free"
+      },
+      "heap_max_block": {
+        "name": "Heap largest free block"
+      },
+      "heap_min_free": {
+        "name": "Heap minimum free"
+      },
+      "heap_fragmentation": {
+        "name": "Heap fragmentation"
+      },
+      "psram_free": {
+        "name": "PSRAM free"
+      },
+      "loop_time": {
+        "name": "Loop time"
+      },
+      "http_ms": {
+        "name": "HTTP time"
+      },
+      "parse_ms": {
+        "name": "Parse time"
+      },
+      "display_fps": {
+        "name": "Display refresh rate"
+      },
+      "display_desyncs": {
+        "name": "Display desyncs"
+      },
+      "display_flushes": {
+        "name": "Display flushes"
+      },
+      "display_jitter_us": {
+        "name": "Display frame jitter"
+      },
+      "push_state": {
+        "name": "Push",
+        "state": {
+          "pushing": "Pushing",
+          "no_key": "No key reported",
+          "key_empty": "Key empty on the panel",
+          "no_address": "No address"
+        }
+      },
+      "reset_reason": {
+        "name": "Reset reason"
       }
     },
     "binary_sensor": {
@@ -242,9 +232,30 @@
       },
       "screen_brightness": {
         "name": "Screen brightness"
+      },
+      "opacity_album_art": {
+        "name": "Album art opacity"
+      },
+      "opacity_arc": {
+        "name": "Progress ring opacity"
+      },
+      "opacity_decoration": {
+        "name": "Decoration opacity"
+      },
+      "opacity_buttons": {
+        "name": "Buttons opacity"
       }
     },
     "select": {
+      "screen_rotation": {
+        "name": "Screen rotation",
+        "state": {
+          "0": "0°",
+          "90": "90°",
+          "180": "180°",
+          "270": "270°"
+        }
+      },
       "page": {
         "name": "Page",
         "state": {
@@ -264,6 +275,37 @@
           "cover_card": "Cover Card"
         }
       }
+    },
+    "update": {
+      "firmware": {
+        "name": "Firmware"
+      }
+    },
+    "text": {
+      "color_arc": {
+        "name": "Progress ring colour"
+      },
+      "color_arc_indicator": {
+        "name": "Progress ring fill colour"
+      },
+      "color_decoration": {
+        "name": "Decoration colour"
+      },
+      "color_title": {
+        "name": "Title colour"
+      },
+      "color_artist": {
+        "name": "Artist colour"
+      },
+      "color_volume": {
+        "name": "Volume colour"
+      },
+      "color_buttons": {
+        "name": "Buttons colour"
+      },
+      "color_flat_controls": {
+        "name": "Flat controls colour"
+      }
     }
   },
   "issues": {
@@ -273,7 +315,7 @@
     },
     "panel_contract_outdated_firmware": {
       "title": "{name} is running an old build",
-      "description": "This panel reports client contract {panel_contract}, and this version of Media Controller speaks contract {integration_contract}. The two no longer agree on what the config sensor carries, so the device ignores part of what Home Assistant sends it: the settings and the buttons on its device change nothing.\n\nInstall the device again from ESPHome Device Builder. Its `packages:` block re-downloads the maintained firmware from this repository, so no configuration of yours has to change.\n\nThis message clears itself once the panel reports the current contract."
+      "description": "This panel reports client contract {panel_contract}, and this version of Media Controller speaks contract {integration_contract}. The two no longer agree on what the config sensor carries, so the device ignores part of what Home Assistant sends it: the settings and the buttons on its device change nothing.\n\nInstall the current firmware over USB with the web installer at {installer_url}, then pair the panel again if it asks. The panel keeps its Wi-Fi credentials across an install. If this device was set up from an ESPHome package instead, run `esphome run` against your own device YAML: its `packages:` block re-downloads the maintained firmware and nothing in your configuration changes. A panel no longer appears in ESPHome Device Builder at all, because it no longer speaks the ESPHome native API.\n\nThis message clears itself once the panel reports the current contract."
     },
     "panel_never_reported_tablet": {
       "title": "{name} has never reported to Home Assistant",
@@ -281,7 +323,7 @@
     },
     "panel_never_reported_firmware": {
       "title": "{name} has never reported to Home Assistant",
-      "description": "This panel has not sent a single status report since it was set up, so its Battery, Screen, Page and settings entities stay unavailable and nothing Home Assistant sends it is applied. That is what a build from before the status endpoint existed does: it cannot report, and it does not read the settings and commands sent to it. This version of Media Controller speaks contract {integration_contract}.\n\nInstall the device again from ESPHome Device Builder. Its `packages:` block re-downloads the maintained firmware from this repository, so no configuration of yours has to change.\n\nIf the device is simply switched off, ignore this: it clears itself the next time the panel reports."
+      "description": "This panel has not sent a single status report since it was set up, so its Battery, Screen, Page and settings entities stay unavailable and nothing Home Assistant sends it is applied. That is what a build from before the status endpoint existed does: it cannot report, and it does not read the settings and commands sent to it. This version of Media Controller speaks contract {integration_contract}.\n\nInstall the current firmware over USB with the web installer at {installer_url}, then pair the panel again if it asks. The panel keeps its Wi-Fi credentials across an install. If this device was set up from an ESPHome package instead, run `esphome run` against your own device YAML: its `packages:` block re-downloads the maintained firmware and nothing in your configuration changes. A panel no longer appears in ESPHome Device Builder at all, because it no longer speaks the ESPHome native API.\n\nIf the device is simply switched off, ignore this: it clears itself the next time the panel reports."
     }
   }
 }

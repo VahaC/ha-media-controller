@@ -6,8 +6,9 @@ model of the ESP32 controller that lives in [firmware/](../../firmware), but
 runs as a lightweight GTK3 application on the tablet.
 
 It is one of the two clients of the Media Controller integration in this
-repository; the other is the [ESP32-S3 controller](../../docs/ESP32_CONTROLLER.md).
-Both read the same [contract](../../docs/CONTRACT.md).
+repository; the other is the
+[ESP32-S3 panel](../../docs/ESP32_PAIRED_CONTROLLER.md). Both read the same
+[contract](../../docs/CONTRACT.md).
 
 The application does not use WebKit, a browser, HTML/JavaScript, text fields,
 or an on-screen keyboard. Nothing is configured on the tablet: the room
@@ -37,11 +38,49 @@ is ever written by hand is an optional set of fallbacks.
 - Shuffle and Repeat Off/All/One controls.
 - Queue browsing and playback of a selected queue item without replacing the queue.
 - Playlist browsing and playback through `music_assistant.play_media`.
-- Up to six room-control tiles, defined entirely in Home Assistant. The
-  entity, the label, and which controls a tile offers come from the Media
-  Controller integration; nothing about them is configured on the tablet.
-- Brightness and color-temperature controls appear on a tile only when the
-  entity behind it actually supports them, as reported by the integration.
+- A room page that is a **10 x 14 grid of cards the user arranges**, not a
+  fixed number of tiles. A card carries a position and a size in cells, and
+  the cell size is derived from whatever work area the page is given, so the
+  bottom row is never cut off. Which entities exist comes from Home Assistant
+  and where each one sits comes from the tablet; the two are separate on
+  purpose.
+- Which entities a panel may draw is the registry the Media Controller
+  integration publishes: up to a hundred of them, with the name and the
+  controls each one offers resolved there. Nothing about them is configured on
+  the tablet.
+- The panel is usable the moment it is configured in Home Assistant, without
+  visiting the editor: with no saved arrangement it places every registry
+  element as a 2 x 2 card, in registry order.
+- A card whose registry element has been removed in Home Assistant keeps its
+  place and says it is unassigned, rather than disappearing and taking the
+  arrangement with it.
+- Brightness, colour-temperature and thermostat-setpoint controls appear on a
+  card only when the entity behind it actually supports them, as reported by
+  the integration. On a card too small for the ADJUST button, the same corner
+  is still the same target and is drawn as a compact slider glyph.
+- **Thermostat cards**, since contract version 7. A tap turns the thermostat
+  off and on, the ADJUST corner opens the setpoint on the same sheet a light's
+  brightness uses, and a card of two cells or more says what the room is at
+  and what it is set to — `21.5° / 22°` — instead of ON or OFF, which is not
+  what anybody came to a thermostat for. A thermostat that is off shows the
+  room temperature alone: that number is true either way, and the setpoint it
+  used to be heading for is not. Temperatures carry no unit letter:
+  the integration sends whatever the entity reports, in whatever unit Home
+  Assistant is configured in, and the card draws the number and a degree sign.
+  A thermostat costs no extra polling: the two numbers are attributes of the
+  state document the card is already polled with.
+- **Sensor blocks**. A sensor card is a reading, not a button: it shows the
+  name and the value with its unit — `21.5 °C` — the bare value where the
+  entity reports no unit. A tap on it acts on nothing. A sensor costs no
+  extra polling: the value is the state itself and the unit is an attribute
+  of the state document the card is already polled with.
+- **A layout editor the panel serves itself**, on port 8730 by default, so
+  the grid is arranged from a phone or a desktop rather than on a tablet with
+  no keyboard. It has no password; see [The layout
+  editor](#the-layout-editor) below for what that does and does not allow.
+- Every save leaves a copy of the arrangement in Home Assistant, and the
+  editor can put that copy back. A tablet that is wiped, reinstalled or
+  replaced finds its own layout again.
 - Direct Home Assistant REST API access without loading Lovelace.
 - A separate token file with `0600` permissions.
 - Watchdog, desktop entry, Openbox rule, and ARMv7 `APKBUILD`.
@@ -57,6 +96,13 @@ is ever written by hand is an optional set of fallbacks.
 - The poll interval, the playlist refresh interval, and that timeout are
   number entities on the panel's Home Assistant device. A change is applied
   within a poll cycle and restarts nothing.
+- A poll cycle asks Home Assistant only for what the page on screen draws, and
+  a page reads what it needs the moment it is opened. The player entity is not
+  read behind the playlists, and a room page of a hundred cards costs nothing
+  while the player is showing. The config sensor is the exception and is read
+  every cycle whatever is showing: it carries the room card states and is how
+  Home Assistant reaches the panel to turn the display off, change the page or
+  restart it.
 - The backlight is a switch in Home Assistant, and its level a slider where
   the tablet grants write access to the kernel backlight. Pressing the Power
   button on the tablet is visible there, and the other way round.
@@ -76,18 +122,158 @@ is ever written by hand is an optional set of fallbacks.
   unavailable where the tablet has nothing to read.
 - Camera motion detection: movement turns the display on while it is off, and
   postpones the automatic screen off while it continues. It is off by default
-  because the built-in camera of this tablet cannot stream to userspace; see
-  [CAMERA.md](docs/CAMERA.md).
+  because the stock postmarketOS kernel cannot stream from the built-in camera;
+  the patched kernel in [firmware/](firmware/README.md) can, and
+  [CAMERA.md](docs/CAMERA.md) describes the detector.
 - Camera analysis runs in a separate low-priority daemon, never in the panel
   process, and the panel keeps working when no camera node is usable.
 - The physical Home button toggles between the panel and desktop while the
   display is on, and only wakes the display while it is off.
 - The existing long-press Power menu is retained.
 
+## The layout editor
+
+The room page is arranged from a browser on the same network:
+
+```text
+http://<tablet address>:8730/
+```
+
+The panel prints the address to its log at start-up, an empty room page shows
+it on screen, and the panel reports it to Home Assistant, which offers it as
+the **Visit** link on the panel's device page.
+
+The page is one screen: the grid on the left, and the registry grouped by
+domain on the right. Pick an entity and tap a free cell to place it, drag a
+card to move it, drag the corner to resize it, and use the panel above the
+palette to change which entity a card acts on, what it is called, its icon,
+its colour, or to remove it. It is built for a phone as much as for a desktop.
+
+**Name** and **Icon** are not part of the arrangement and are not saved with
+it. Both belong to the registry element, which is Home Assistant's, so the
+panel asks and Home Assistant stores — which is what makes a house with a
+tablet and an ESP32 panel agree about what a lamp is called and what it looks
+like without either of them telling the other. Both take effect on the next
+poll rather than on **Save**.
+
+An empty name means *use the Home Assistant entity's own name*, and the **Auto**
+button beside the field is how you go back to it; a card named that way follows
+its entity through a rename, as every card did before names could be set. A
+name may be up to 64 characters of any script — Cyrillic, Greek, CJK and emoji
+are all ordinary names — and control characters are refused rather than
+quietly stripped. Naming a card never renames the Home Assistant entity.
+
+The icons come from a catalog the Media Controller integration publishes, not
+from this build: adding one there costs no rebuild of the panel and no reflash
+of the ESP32 across the house. The panel fetches the catalog every six hours.
+Both editors load PNG previews directly from Home Assistant's public bundled
+artwork route, without a token. Update the integration to 1.6.2-dev or later
+and restart Home Assistant before updating the clients. The browser must reach
+the configured Home Assistant URL; HTTPS pages cannot load HTTP previews.
+
+The tablet downloads only artwork used by its layout cards, one picture at a
+time. PNG decoding and resizing run in a worker, and cards share the resulting
+images. An unavailable image keeps the existing built-in fallback where one
+exists. **Automatic** is always the first choice and
+means *let the domain decide*, which is what every card does until somebody
+says otherwise.
+
+The **Player skin** section lists the skins this build draws and shows a
+picture of each one beside the list, because a name says nothing about a
+layout. The pictures are static PNGs compiled into the binary, one per skin,
+drawn by `tools/make-skin-previews.py` from the palettes in `panel_ui.c`; a
+live preview would mean a second implementation of every skin, in JavaScript,
+kept in step with the real one by hand. Choosing a skin — from the list or by
+tapping its picture — asks Home Assistant, which stays the owner of that
+value, and the panel adopts it on its next poll. The status line is what says
+whether it actually did; the picture is a drawing, not evidence.
+
+### It has no password, and that is deliberate
+
+A tablet on a house network, serving one page that arranges its own room
+controls, is not worth a login on a device with no keyboard. What makes that
+defensible is what the server cannot do, and the ten routes are the whole of
+it:
+
+```text
+GET    /               the editor page
+GET    /skins/<n>.png  what one skin looks like
+GET    /icons/<id>     one card picture, out of what the panel downloaded
+GET    /api/entities   the registry, out of the payload the panel already holds
+GET    /api/layout     the arrangement on screen
+PUT    /api/layout     save an arrangement
+DELETE /api/layout     put back the copy Home Assistant holds
+GET    /api/skins      the skins this build draws
+PUT    /api/skin       ask Home Assistant for one of them
+POST   /api/card       ask Home Assistant for a card's name and icon
+```
+
+There is no general proxy to Home Assistant. Nothing here reads a state, calls
+an arbitrary service, or reaches an entity the panel does not already draw;
+the two routes that take a name from the caller — the skin preview and the
+card picture — are checked against what this build actually holds before they
+address anything, so neither can be used to read something else out of the
+binary or off the disk; `/api/entities` is answered from the config payload
+the panel has cached and never becomes a request to Home Assistant;
+`PUT /api/skin` calls `select.select_option` on this panel's own skin select,
+with a name checked against the skins this build draws, and nothing else;
+`POST /api/card` sets the display name and icon of one registry element **the
+panel is already drawing**, with the name trimmed, checked for control
+characters and bounded at 64 characters here and again by the integration, and
+the icon checked against the published catalog. The panel's Home Assistant
+token is not readable through any route.
+
+The worst an unauthenticated caller on the network can do is rearrange the
+room page of one tablet and rename its cards — and `DELETE /api/layout`, the
+**Restore** button in the editor, undoes the first from the copy Home
+Assistant holds, while the second is a text field in Home Assistant's own
+registry that can be typed over again.
+
+**Do not forward this port through a router.** It is meant for a house
+network. Set `web_port=0` under `[panel]` in `config.ini` to switch the editor
+off entirely.
+
+### Where the arrangement lives
+
+```text
+~/.config/t560-music-panel/grid.json
+```
+
+Beside `config.ini` rather than in the cache: the cache is what Home Assistant
+last said and is safe to lose, and this is the user's own arrangement and is
+not. The format is small on purpose:
+
+```json
+{"v":1,"cols":10,"rows":14,
+ "cards":[{"x":0,"y":0,"w":2,"h":2,"rid":"a3f1c92d",
+           "color":"#4dd0e1"}]}
+```
+
+A card written by an older editor also carries an `icon`, and it is still read:
+that card keeps the picture somebody chose for it until the first time anybody
+chooses another one, at which point the choice goes to Home Assistant, where
+the registry keeps it, and the field is dropped on the next save. Nothing
+writes it again — an icon that lived in this file could not reach a second
+panel, and did not survive a reinstall.
+
+A card is keyed on `rid`, the identity of the registry element, never on an
+entity ID: a Home Assistant entity ID is renamed by the user at will, and a
+grid keyed on one would scatter the next time somebody tidied their entity
+IDs. The card **type is not stored** — it follows from the domain of the
+element behind the rid, so it cannot drift from what Home Assistant says.
+
+A card that does not fit the grid, or that lands on a card already placed, is
+dropped when the file is read rather than moved: where it should go instead is
+a question only the person editing can answer. A card naming a rid the
+registry does not carry is **kept**, because the registry is empty whenever
+Home Assistant is unreachable and dropping cards against it would let one
+failed poll erase an arrangement that the next save wrote back.
+
 ## Tablet configuration files
 
 ```text
 ~/.config/t560-music-panel/panel-id          (written on the first run)
+~/.config/t560-music-panel/grid.json         (the room-page arrangement)
 ~/.config/t560-music-panel/token             (written when pairing succeeds)
 ~/.config/t560-music-panel/config.ini        (optional)
 ~/.cache/t560-music-panel/layout.json
@@ -133,7 +319,10 @@ placeholder screen.
 
 A layout change in Home Assistant restarts the panel the same way a
 `config.ini` change does: the watchdog brings it back within about two
-seconds, reading the fresh cache. The tablet does not reboot. A **settings**
+seconds, reading the fresh cache. The tablet does not reboot. Renaming a
+card or choosing another icon is not a layout change in this sense: the
+panel adopts the new names and pictures and repaints while it keeps
+running. A **settings**
 change does not restart anything: the panel adopts a new poll interval on the
 spot, and the Power button handler notices the new screen timeout in the cache
 within half a second.
@@ -160,6 +349,16 @@ that owns the file; without it the tablet reports no controllable backlight and
 the brightness control in Home Assistant stays unavailable. Turning the display
 on and off works either way.
 
+Home Assistant also owns **Screen rotation** for the tablet. It offers 0° and
+180° and applies the choice through this same handler. The handler waits until
+no touch is active. It uses `xrandr` and `xinput` when the X11 driver supports
+runtime rotation. The T560 fbdev driver exposes only its startup orientation,
+so `deploy-tablet.cmd` also installs a restricted root helper that may write
+only 0° or 180° to a dedicated Xorg configuration file. Changing that setting
+restarts the graphical session so the framebuffer and touchscreen calibration
+start in the same orientation. The `xrandr` and `xinput` runtime packages are
+required and are included by the APK.
+
 The Media Controller integration in
 [custom_components/media_controller/](../../custom_components/media_controller)
 must be installed and configured in Home Assistant first, and this tablet must
@@ -174,10 +373,23 @@ The application is split into focused C modules with explicit interfaces:
 - `application` owns the application lifecycle and coordinates UI events with
   Home Assistant state;
 - `app_config` validates and owns configuration data;
-- `panel_config` reads the layout, the settings, and the commands Home
+- `panel_config` reads the registry, the settings, and the commands Home
   Assistant publishes, and caches the payload;
+- `panel_grid` is the arrangement itself: reading and writing `grid.json`,
+  validating a card against the grid, and building the default 2 x 2
+  arrangement a panel starts from. It knows nothing about GTK and is where the
+  layout tests point;
+- `panel_cards` holds the rules a card's display name has to pass and the
+  icon catalog the integration publishes, with the pictures downloaded from
+  it. It has no GTK and no Home Assistant of its own, so both are covered by
+  `make test`;
+- `panel_web` serves the layout editor over libsoup, in exactly ten routes
+  and with no proxy to Home Assistant;
 - `home_assistant_client` encapsulates authenticated asynchronous HTTP I/O;
-- `panel_ui` builds and updates GTK widgets without knowing API details;
+- `panel_ui` builds and updates GTK widgets without knowing API details. The
+  room page is one drawing area rather than a widget per card: a hundred cards
+  would otherwise be a hundred widget trees, each with its own style context
+  and its own invalidation, on an ARMv7 running a software renderer;
 - `json_helpers` contains reusable, unit-tested JSON accessors;
 - `system_status` reads the battery charge and charging state from
   `/sys/class/power_supply`, and the Wi-Fi signal and tablet temperature from
@@ -245,14 +457,18 @@ Python standard library and no OpenCV or neural-network runtime.
 
 Every setting lives in the `[camera]` section of `config.ini`.
 `motion_detection` is `off` by default: the `/dev/video0` DCAM shim of the
-SM-T560 rejects `VIDIOC_REQBUFS`, so no application can capture frames from
-the built-in sensor under the 3.10.17 kernel. `t560-motion-detector.py
---probe` reports each node and the exact call at which capture stops, and the
-feature works as soon as a camera answers it with `capture works`, for example
-a USB camera on the OTG port.
+stock postmarketOS 3.10.17 kernel rejects `VIDIOC_REQBUFS`, so no application
+can capture frames from the built-in sensor. The patched kernel in
+[firmware/](firmware/README.md) adds a videobuf2 streaming path and a driver
+for the SR200PC20M front sensor; with it the built-in camera answers
+`t560-motion-detector.py --probe` with `capture works` and the feature runs on
+the tablet itself. The probe reports each node and the exact call at which
+capture stops, and the feature also works with any other camera that passes
+it, for example a USB camera on the OTG port.
 
 The measured driver behaviour, the architecture, and the tuning notes are
-documented in [CAMERA.md](docs/CAMERA.md), and the kernel and root filesystem
-changes that would make the built-in camera usable are listed in
-[CAMERA_FIRMWARE.md](docs/CAMERA_FIRMWARE.md). Object recognition should still run
+documented in [CAMERA.md](docs/CAMERA.md); the kernel requirements the
+firmware was built against are in [CAMERA_FIRMWARE.md](docs/CAMERA_FIRMWARE.md),
+and the kernel package, the prebuilt boot image and the flashing procedure in
+[firmware/README.md](firmware/README.md). Object recognition should still run
 on a more powerful LAN server after the tablet detects motion.
