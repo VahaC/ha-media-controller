@@ -251,10 +251,10 @@ after taking an update from Home Assistant. See
 
 ### Updating
 
-> [!WARNING]
-> **Built the panel in ESPHome Device Builder?** Do not press **Update** yet.
-> Read [Updating a panel built with ESPHome](#updating-a-panel-built-with-esphome)
-> first.
+> [!IMPORTANT]
+> **Pressed Update, and the panel is still on its old firmware?** It was most
+> likely built in ESPHome Device Builder. Nothing is broken: follow
+> [Updating a panel built with ESPHome](#updating-a-panel-built-with-esphome).
 
 **From Home Assistant.** A paired panel has a **Firmware** entity on its
 device page and appears under **Settings → Updates** like anything else. Press

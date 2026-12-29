@@ -87,10 +87,11 @@ Update the integration under **Settings → Updates** and restart Home Assistant
 ESP32 panels then appear on the same page. The T560 tablet is updated over SSH:
 [clients/t560/README.md](clients/t560/README.md).
 
-> [!WARNING]
-> **Is your ESP32 panel in ESPHome Device Builder?** Do not press **Update** on
-> it yet. Your Wi-Fi password is compiled into its firmware, and the build Home
-> Assistant offers does not have it. Follow
+> [!IMPORTANT]
+> **Pressed Update on an ESP32 panel, and it is still on its old firmware?** It
+> was most likely built in ESPHome Device Builder. Your Wi-Fi password is
+> compiled into its firmware, and the build Home Assistant installs does not
+> have it. Nothing is broken: follow
 > [Updating a panel built with ESPHome](docs/ESP32_PAIRED_CONTROLLER.md#updating-a-panel-built-with-esphome).
 
 ## Repository layout
