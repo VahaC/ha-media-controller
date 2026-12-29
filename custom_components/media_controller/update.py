@@ -65,7 +65,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_PROFILE, INSTALLER_URL
-from .firmware_release import FirmwareRelease
+from .firmware_release import FirmwareRelease, esphome_build_notes
 from .panel_entity import PanelEntity
 from .panel_firmware import FirmwareUnavailable, async_firmware_index
 from .profiles import UPDATE_KIND_FIRMWARE, panel_profile
@@ -78,6 +78,9 @@ _LOGGER = logging.getLogger(__name__)
 DOCUMENTATION_URL = (
     "https://github.com/VahaC/ha-media-controller/blob/main/docs/"
     "ESP32_PAIRED_CONTROLLER.md"
+)
+ESPHOME_BUILD_URL = (
+    f"{DOCUMENTATION_URL}#updating-a-panel-built-with-esphome"
 )
 
 
@@ -115,7 +118,9 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
     # same window, and a window with no percentage is shown as the
     # indeterminate spinner it should be.
     _attr_supported_features = (
-        UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
+        UpdateEntityFeature.INSTALL
+        | UpdateEntityFeature.PROGRESS
+        | UpdateEntityFeature.RELEASE_NOTES
     )
 
     def __init__(
@@ -232,6 +237,22 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
             attributes["held_back_version"] = newest.version
             attributes["held_back_contract_version"] = newest.contract_version
         return attributes
+
+    async def async_release_notes(self) -> str | None:
+        """Return what to know before pressing the button, while there is one.
+
+        The dialog is the last thing read before an install, and a panel built
+        with ESPHome needs something the others do not. Which of the two this
+        is cannot be told from here, so the text asks.
+        """
+        offer = self._offer
+        if offer is None:
+            return None
+        return esphome_build_notes(
+            installed_version=self.installed_version or "",
+            offered_version=offer.version,
+            guide_url=ESPHOME_BUILD_URL,
+        )
 
     # ----------------------------------------------------------- installing
 

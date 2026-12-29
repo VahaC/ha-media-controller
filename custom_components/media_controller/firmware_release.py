@@ -63,6 +63,13 @@ INDEX_FILENAME = "versions.json"
 # installer, which is the only thing that can help it.
 MIN_OTA_CONTRACT_VERSION = 8
 
+# The first firmware that refuses the published image when it was itself built
+# with ESPHome. What is published carries no Wi-Fi credentials, and a build
+# with its own compiled in loses them by taking it. Versions before this one
+# take it anyway: the panel then raises its setup access point and waits to be
+# given a network from a phone, and goes back to its old build if nobody does.
+FIRST_VERSION_REFUSING_FACTORY_IMAGE = "0.6.6"
+
 # What a published image may weigh. The upper bound is the app partition of
 # the published table — see `tests/test_factory_firmware.py`, which pins that
 # table — so an index entry that could not fit in a slot is refused here
@@ -282,6 +289,46 @@ def select_release(
         if is_newer(release.version, installed_version):
             return release
     return None
+
+
+def esphome_build_notes(
+    *, installed_version: str, offered_version: str, guide_url: str
+) -> str:
+    """Return what the owner of an ESPHome-built panel has to know first.
+
+    Nothing a panel reports says whether it was built with ESPHome or
+    installed from the web installer, so this cannot be shown to the right
+    people only. It is written as a question its reader can answer, and it
+    says what the button does on *this* panel, because the two generations of
+    firmware do opposite things: see `FIRST_VERSION_REFUSING_FACTORY_IMAGE`.
+    """
+    if is_newer(FIRST_VERSION_REFUSING_FACTORY_IMAGE, installed_version):
+        return (
+            "> [!WARNING]\n"
+            "> **Was this panel built in ESPHome Device Builder?** Its Wi-Fi "
+            f"password is compiled into firmware {installed_version} and is "
+            f"not part of {offered_version}, so you have to enter it again "
+            "from a phone.\n\n"
+            "1. Press **Update** and leave the panel powered on.\n"
+            "2. After 2–4 minutes, join the open Wi-Fi network "
+            "**Media Controller Setup** from your phone.\n"
+            "3. Choose your home 2.4 GHz network and enter its password. If "
+            "no page opens, go to `http://192.168.4.1`.\n\n"
+            "You have about 10 minutes. After that the panel goes back to "
+            f"{installed_version}, and you can try again. The panel also "
+            "leaves ESPHome. To keep it there, install the new version from "
+            "ESPHome Device Builder instead.\n\n"
+            "**Installed from the web installer?** Just press **Update**.\n\n"
+            f"[Full instructions]({guide_url})"
+        )
+    return (
+        "> [!IMPORTANT]\n"
+        "> **Was this panel built in ESPHome Device Builder?** **Update** "
+        f"does nothing on it. Install {offered_version} from ESPHome Device "
+        "Builder instead.\n\n"
+        "**Installed from the web installer?** Just press **Update**.\n\n"
+        f"[Full instructions]({guide_url})"
+    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -613,8 +613,11 @@ like a bug from the outside:
   the entity reports its version as unknown rather than up to date. Home
   Assistant is the thing that downloads the image, so a Home Assistant that
   cannot reach the release genuinely has no update to give;
-- **a panel built as an ESPHome package ignores the Install button**, and the
-  offer stays where it was. What is published is the factory image, and its
+- **a panel built as an ESPHome package ignores the Install button** from
+  firmware 0.6.6, and the offer stays where it was. On 0.6.0 to 0.6.5 it
+  installs the build and then needs your Wi-Fi again. The dialog says which of
+  the two applies, and the steps are in
+  [Updating a panel built with ESPHome](ESP32_PAIRED_CONTROLLER.md#updating-a-panel-built-with-esphome). What is published is the factory image, and its
   whole point is that it carries nothing personal — no Wi-Fi credentials, no
   Home Assistant address, no API key, no OTA password. The sentence above is
   true of a panel flashed from that image, which learned all of those at

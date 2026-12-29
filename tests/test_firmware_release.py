@@ -43,6 +43,7 @@ NONCE_TTL_SECONDS = firmware_release.NONCE_TTL_SECONDS
 FirmwareRelease = firmware_release.FirmwareRelease
 NonceStore = firmware_release.NonceStore
 can_update_over_the_air = firmware_release.can_update_over_the_air
+esphome_build_notes = firmware_release.esphome_build_notes
 is_newer = firmware_release.is_newer
 read_index = firmware_release.read_index
 read_version = firmware_release.read_version
@@ -320,6 +321,61 @@ class ReleaseShapeTests(unittest.TestCase):
             md5=MD5,
         )
         self.assertFalse(release.is_usable)
+
+
+class EsphomeBuildNotesTests(unittest.TestCase):
+    """What the update dialog tells the owner of an ESPHome-built panel."""
+
+    @staticmethod
+    def notes(installed: str) -> str:
+        return esphome_build_notes(
+            installed_version=installed,
+            offered_version="0.6.22",
+            guide_url="https://example.com/guide",
+        )
+
+    def test_a_build_that_takes_the_image_gets_the_wifi_steps(self) -> None:
+        for installed in ("0.6.0", "0.6.2", "0.6.5"):
+            with self.subTest(installed=installed):
+                notes = self.notes(installed)
+                self.assertTrue(notes.startswith("> [!WARNING]\n"))
+                self.assertIn(f"firmware {installed} ", notes)
+                self.assertIn("0.6.22", notes)
+                self.assertIn("**Media Controller Setup**", notes)
+                self.assertNotIn("does nothing", notes)
+
+    def test_a_build_that_refuses_the_image_is_sent_to_esphome(self) -> None:
+        for installed in ("0.6.6", "0.6.21"):
+            with self.subTest(installed=installed):
+                notes = self.notes(installed)
+                self.assertIn("does nothing", notes)
+                self.assertIn("ESPHome Device Builder", notes)
+                self.assertNotIn("Media Controller Setup", notes)
+
+    def test_everybody_else_is_told_to_just_press_it(self) -> None:
+        for installed in ("0.6.2", "0.6.21"):
+            with self.subTest(installed=installed):
+                self.assertIn(
+                    "**Installed from the web installer?** Just press "
+                    "**Update**.",
+                    self.notes(installed),
+                )
+
+    def test_the_link_leads_to_a_section_that_exists(self) -> None:
+        source = (
+            REPO / "custom_components" / "media_controller" / "update.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("#updating-a-panel-built-with-esphome", source)
+        guide = (REPO / "docs" / "ESP32_PAIRED_CONTROLLER.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("\n### Updating a panel built with ESPHome\n", guide)
+
+    def test_the_setup_network_is_the_one_the_firmware_raises(self) -> None:
+        factory = (
+            REPO / "firmware" / "media-controller-factory.yaml"
+        ).read_text(encoding="utf-8")
+        self.assertIn('ssid: "Media Controller Setup"', factory)
 
 
 if __name__ == "__main__":

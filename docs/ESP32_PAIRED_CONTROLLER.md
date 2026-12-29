@@ -245,19 +245,16 @@ and it can be avoided entirely by plugging the panel into a computer and using
 the installer's **Connect** button, which offers the Wi-Fi step again without
 reinstalling anything.
 
-The same access point is how you get back a panel built from the ESPHome
-package that was installed with the factory image before the firmware learned
-to refuse one — see **Updating** below. Its Wi-Fi was compiled in, so the new
-image came up with none, and **Media Controller Setup** is what it raises. Give
-it the network from a phone and it comes back paired: the Home Assistant address
-and the token were in NVS and survived, so nothing has to be paired again. What
-does not come back is the ESPHome half — the API key and the OTA password were
-compiled in as well and went with the Wi-Fi, so the device leaves the ESPHome
-dashboard and stops answering it. From then on it is a factory panel and is
-updated from Home Assistant; to have it back in the dashboard, install your own
-build over USB once, from ESPHome, exactly as it was installed the first time.
+The same access point is how a panel built with ESPHome gets its network back
+after taking an update from Home Assistant. See
+[Updating a panel built with ESPHome](#updating-a-panel-built-with-esphome).
 
 ### Updating
+
+> [!WARNING]
+> **Built the panel in ESPHome Device Builder?** Do not press **Update** yet.
+> Read [Updating a panel built with ESPHome](#updating-a-panel-built-with-esphome)
+> first.
 
 **From Home Assistant.** A paired panel has a **Firmware** entity on its
 device page and appears under **Settings → Updates** like anything else. Press
@@ -312,7 +309,9 @@ the panel returns to the build it was on, with everything intact.
   USB install it never needs a cable again.
 - **A panel installed from the ESPHome package** keeps its own ESPHome OTA,
   with the password its owner chose, and is updated from ESPHome Device
-  Builder as before. It also **ignores this Install button**, and that is
+  Builder as before; the steps are in
+  [Updating a panel built with ESPHome](#updating-a-panel-built-with-esphome).
+  From firmware 0.6.6 it also **ignores this Install button**, and that is
   deliberate rather than an oversight. What Home Assistant offers is the
   published factory image, which carries no Wi-Fi credentials, no Home
   Assistant address, no API key and no OTA password, because it is one file
@@ -347,6 +346,48 @@ only from that access point, only while the panel cannot reach a network, and
 the same build disables that route on the ordinary house network. If that is
 not a trade you want, do not use the recovery portal — reconfigure over USB
 instead.
+
+### Updating a panel built with ESPHome
+
+Is the panel in your ESPHome Device Builder dashboard? Then it was built there,
+and your Wi-Fi password is compiled into its firmware. The build Home Assistant
+offers is one file for everybody and has no password in it, so the **Update**
+button in Home Assistant is not meant for this panel. What it does depends on
+the firmware the panel runs now:
+
+| Firmware on the panel | **Update** in Home Assistant |
+| --- | --- |
+| Before 0.6.0 | Is not offered |
+| 0.6.0 to 0.6.5 | Installs the new build, and the panel asks for your Wi-Fi again |
+| 0.6.6 and later | Does nothing |
+
+Pick one way and stay with it:
+
+- **Keep the panel in ESPHome.** Open it in ESPHome Device Builder and choose
+  **Install → Wirelessly**. Do the same for every later version, and ignore the
+  update Home Assistant shows.
+- **Switch to the ready-made firmware.** Connect the panel over USB and install
+  from the [web installer](https://vahac.github.io/ha-media-controller/). Later
+  versions then install from Home Assistant, without a cable.
+
+**On firmware 0.6.0 to 0.6.5 you can switch without a cable.** Have your phone
+and your Wi-Fi password ready:
+
+1. Press **Update** on the panel in Home Assistant and leave the panel powered
+   on. It shows **UPDATING** and restarts.
+2. After 2–4 minutes, join the open Wi-Fi network **Media Controller Setup**
+   from your phone. Stay on it if the phone warns that it has no internet.
+3. Choose your home 2.4 GHz network and enter its password. If no page opens,
+   go to `http://192.168.4.1`.
+
+The panel comes back paired, on the new version. You have about 10 minutes from
+the restart. After that the panel goes back to its old firmware by itself, and
+you can try again.
+
+Switching takes the panel out of ESPHome. Its ESPHome entities become
+unavailable, so replace them in your automations with the ones on the panel's
+Media Controller device. To have the panel back in ESPHome, install your own
+build over USB once.
 
 ### Which version you installed
 
