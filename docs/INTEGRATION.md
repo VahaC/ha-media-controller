@@ -30,11 +30,6 @@ offer the choice while there is none: adding the integration asks for the
 player straight away, and a panel that pairs before any source exists offers to
 build one on the spot.
 
-Both ESP32 firmwares also speak the ESPHome API, so an ESP32 appears twice in
-Home Assistant on purpose: once as its ESPHome device — logs, OTA, diagnostics
-— and once here, as a panel. The two are separate integrations and neither
-replaces the other.
-
 ## Prerequisites
 
 1. Home Assistant 2026.11 or newer, which includes the Marketplace. On an older
@@ -349,7 +344,7 @@ They exist so that nothing on a wall-mounted panel has to be reached over SSH.
 | --- | --- | --- |
 | **Update interval** | How often the panel asks for player and room state. | yes |
 | **Library refresh interval** | How often it refreshes playlists. | yes |
-| **Screen timeout** | Inactivity before the display turns off; 0 never. | no — use its own *Screen Timeout* |
+| **Screen timeout** | Inactivity before the display turns off; 0 never. | yes |
 | **Screen brightness** | Backlight level. | yes |
 | **Screen** | Backlight on or off, and what it currently is. | yes |
 | **Page** | Which page the panel shows, and sending it to another. | yes |
@@ -364,9 +359,7 @@ They exist so that nothing on a wall-mounted panel has to be reached over SSH.
 | **Firmware** | The build the panel is on, and the one it could be on. | yes — the T560 has none |
 
 A panel reports only what it has, and Home Assistant leaves the rest unknown.
-An ESP32 has no battery to report, and its screen timeout is owned by a *Screen
-Timeout* number on its own ESPHome device instead — its range is narrower than
-the contract's, and two owners for one setting is a bug waiting to happen.
+An ESP32 has no battery to report.
 
 The settings and the two intervals are stored in Home Assistant and are
 applied by the tablet within one poll cycle, without restarting it. They keep
@@ -417,13 +410,10 @@ and 180°; a paired ESP32 offers 0°, 90°, 180° and 270°. The display and tou
 coordinates change together. Until a value is selected, the client keeps its
 existing orientation.
 
-The paired ESP32 keeps its *Screen Style* select on its own ESPHome device.
-That select is still where the value lives and what it restores from after a
-reboot, exactly as `config.ini` is the tablet's fallback; this entity writes to
-it. So the two agree rather than compete, and the layout is reachable from the
-panel device without having to go and find the ESPHome one. Until someone
-chooses here, the device keeps whatever it restored — Home Assistant sends no
-skin at all rather than sending its own idea of a default.
+A paired ESP32 remembers the last skin it applied and restores it after a
+reboot, exactly as `config.ini` is the tablet's fallback. Until someone chooses
+here, the device keeps whatever it restored — Home Assistant sends no skin at
+all rather than sending its own idea of a default.
 
 **Uptime** is the moment the application started rather than a duration, so it
 sits still while the application does and moves when the watchdog restarts it.
