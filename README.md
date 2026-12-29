@@ -2,6 +2,8 @@
 
 A Home Assistant custom integration and two touch panels for Music Assistant.
 
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=VahaC&repository=ha-media-controller&category=integration)
+
 The integration turns Music Assistant queue and playlist data into a form small
 devices can consume, and publishes the room entities each panel may control.
 The panels render it. Both speak exactly the same
@@ -54,11 +56,11 @@ paired panel. See
 
 ## Quick start
 
-1. Install the **Media Controller** integration from the Home Assistant
-   Marketplace: open **Settings → Marketplace**, select **Add from link**, enter
-   `https://github.com/VahaC/ha-media-controller`, then open the repository and
-   select **Install**. Home Assistant asks you to connect a GitHub account the
-   first time you add a repository this way.
+1. Install the **Media Controller** integration: press the button at the top of
+   this page, confirm adding the repository, and select **Install**. Without the
+   button, open **Settings → Marketplace**, select **Add from link**, and enter
+   `https://github.com/VahaC/ha-media-controller`. Home Assistant asks you to
+   connect a GitHub account the first time you add a repository this way.
    Then point the integration at a Music Assistant player. That creates a
    **media player source** — the thing every client plays from, and the reason
    this step comes first. Home Assistant lists it under *Services*, because it
