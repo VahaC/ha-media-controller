@@ -429,9 +429,15 @@ image:
         - lvgl.image.update:
             id: album_art_img
             src: album_art
+        - script.execute:
+            id: ui_sync_album_art
+            loaded: true
     on_error:
       then:
         - logger.log: Album art download failed
+        - script.execute:
+            id: ui_sync_album_art
+            loaded: false
 
 # -- Minimal Ring layout source. A separate image decoded straight to the size
 # -- of the disc, rather than the Classic image scaled down at draw time: LVGL
@@ -456,9 +462,15 @@ image:
         - lvgl.image.update:
             id: album_art_cover
             src: album_art_small
+        - script.execute:
+            id: ui_sync_album_art
+            loaded: true
     on_error:
       then:
         - logger.log: Album art (disc) download failed
+        - script.execute:
+            id: ui_sync_album_art
+            loaded: false
 
 # -------------------- SCREEN STYLE --------------------
 # -- Selecting a different option swaps the whole home layout at runtime.
@@ -963,6 +975,29 @@ script:
             }
           }
 
+  # -- A cover is shown only while it belongs to the current track. The image
+  # -- buffer keeps the last picture it decoded, so a track without a cover, or
+  # -- one whose cover failed to download, would otherwise wear the previous
+  # -- track's. The track is asked again after a download as well, because it
+  # -- can have changed to one without a cover while the download ran. --
+  - id: ui_sync_album_art
+    parameters:
+      loaded: bool
+    then:
+      - lambda: |-
+          if (!id(ui_ready)) return;
+          const std::string &art = id(entity_picture).state;
+          bool show = loaded && !art.empty() && art != "None";
+          lv_obj_t *images[] = { id(album_art_img), id(album_art_circle),
+                                 id(album_art_cover) };
+          for (auto *image : images) {
+            if (show) {
+              lv_obj_remove_flag(image, LV_OBJ_FLAG_HIDDEN);
+            } else {
+              lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
+            }
+          }
+
   # -- Each layout has its own album art source at its own resolution. Fetch
   # -- only the one that is on screen, so switching styles never triggers two
   # -- concurrent HTTP requests and a hidden layout costs no traffic. --
@@ -979,15 +1014,27 @@ script:
       - if:
           condition:
             lambda: |-
-              // -- Minimal Ring and Cover Card share the 244 px source. --
-              auto style = id(screen_style).current_option();
-              return style == "Minimal Ring" || style == "Cover Card";
+              // -- Nothing to fetch. Both sources still hold the previous
+              //    track's address, so an update here would bring it back. --
+              const std::string &art = id(entity_picture).state;
+              return art.empty() || art == "None";
           then:
-            - lambda: |-
-                id(album_art_small).update();
+            - script.execute:
+                id: ui_sync_album_art
+                loaded: false
           else:
-            - lambda: |-
-                id(album_art).update();
+            - if:
+                condition:
+                  lambda: |-
+                    // -- Minimal Ring and Cover Card share the 244 px source. --
+                    auto style = id(screen_style).current_option();
+                    return style == "Minimal Ring" || style == "Cover Card";
+                then:
+                  - lambda: |-
+                      id(album_art_small).update();
+                else:
+                  - lambda: |-
+                      id(album_art).update();
 
   # ════════════════════════════════════════════════════════════
   # THEME

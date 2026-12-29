@@ -1036,6 +1036,11 @@ ESPHome as it always was.
 4. Title, artist, album art, volume, position, play/pause, next, previous,
    shuffle and repeat all follow the player. Judge how the one-second poll
    feels; the volume and the progress ring are where it shows.
+4a. **A cover that Music Assistant serves itself**, such as a local file's,
+    appears like one from a streaming provider. Then play something with no
+    cover: the previous track's must disappear rather than stay. The pinned
+    ESPHome decodes JPEG here and nothing else, so a PNG cover also shows as
+    no cover.
 5. The queue loads, highlights the current entry, and jumps on selection.
 6. Playlists load, Unicode names render, and a selected playlist starts.
 7. The room page draws a card per registry element, 2 x 2 by default, and each

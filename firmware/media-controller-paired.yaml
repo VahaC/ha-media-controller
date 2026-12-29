@@ -479,8 +479,10 @@ text_sensor:
     on_value:
       then:
         - lambda: |-
+            // -- No address to set, but the script below still runs: it is
+            //    what takes the previous track's cover off the screen. --
             if (x == "None" || x.empty()) {
-              ESP_LOGD("img", "No album art available, skipping");
+              ESP_LOGD("img", "No album art available");
               return;
             }
             std::string full_url = id(ha_base) + x;
@@ -1821,9 +1823,17 @@ script:
             id(media_artist).publish_state(artist);
           }
 
+          // -- Home Assistant sends entity_picture_local only for a cover
+          //    that lives on the internet. One that Music Assistant serves
+          //    itself, a local file for instance, has its proxy path in
+          //    entity_picture instead. Only a path will do: ha_base goes in
+          //    front of it, and entity_picture can also be a full address. --
           std::string art = id(json_field)(
               attrs, "entity_picture_local");
-          if (art.empty()) art = "None";
+          if (art.empty() || art[0] != '/') {
+            art = id(json_field)(attrs, "entity_picture");
+          }
+          if (art.empty() || art[0] != '/') art = "None";
           if (art != id(entity_picture).state) {
             id(entity_picture).publish_state(art);
           }
