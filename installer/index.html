@@ -1332,7 +1332,10 @@
                   <li>
                     When it finishes, the same dialog offers
                     <strong>Wi-Fi</strong>. Enter your network and password
-                    there.
+                    there. If it does not,
+                    <a href="#no-wifi-step"
+                      >restart the panel with <kbd>RESET</kbd></a
+                    >.
                   </li>
                 </ol>
 
@@ -1575,15 +1578,47 @@
                   <kbd>RESET</kbd> once.
                 </p>
 
+                <h3 class="term__subtitle" id="no-wifi-step">
+                  Installed, but the page does not offer Wi-Fi
+                </h3>
+                <p>
+                  The panel did not restart after the install, so the new
+                  firmware is not running yet. The screen stays dark, and the
+                  page leaves the Wi-Fi step out because nothing answers it.
+                  There is no need to install again:
+                </p>
+                <ol class="steps">
+                  <li>
+                    Close the install dialog. It asks the panel only once, so
+                    restarting the panel behind an open dialog changes nothing.
+                  </li>
+                  <li>
+                    Press <kbd>RESET</kbd> once, or unplug the panel and plug it
+                    back in without holding <kbd>BOOT</kbd>.
+                  </li>
+                  <li>
+                    Wait about fifteen seconds. A panel that is not paired yet
+                    shows its code.
+                  </li>
+                  <li>
+                    Press <strong>Connect and install</strong>, pick the same
+                    port and choose <strong>Connect to Wi-Fi</strong>.
+                  </li>
+                </ol>
+
                 <h3 class="term__subtitle">
                   Nothing on the screen after installing
                 </h3>
                 <p>
                   Give it fifteen seconds — the display initialises after the
-                  rest of the firmware. If it stays dark, the image was most
-                  likely the one for the other board. Everything else can look
-                  normal: the install finishes, and the panel may even join your
-                  Wi-Fi.
+                  rest of the firmware. If it stays dark, press
+                  <kbd>RESET</kbd> once: the panel may still be
+                  <a href="#no-wifi-step">in download mode</a>.
+                </p>
+                <p>
+                  If it is still dark after that, the image was most likely the
+                  one for the other board. Everything else can look normal: the
+                  install finishes, and the panel may even join your Wi-Fi.
                 </p>
                 <p>
                   Nothing is damaged and nothing is lost.
@@ -1673,9 +1708,92 @@
       </div>
     </footer>
 
+    <script id="ch343-reset">
+      // The Waveshare board sits behind a CH343 bridge, and there the usual
+      // way of resetting an ESP32 over DTR and RTS does not work. Measured on
+      // the board: changing the lines alone does nothing, and a byte sent
+      // while RTS is asserted resets it. Left to itself that breaks an
+      // install three times over:
+      //
+      //   - the flasher cannot start the board in download mode, and stays on
+      //     "Preparing installation" until somebody holds BOOT;
+      //   - the board is not restarted after it has been written;
+      //   - Chrome opens a port with both lines asserted, so every question
+      //     whether the panel takes Wi-Fi settings restarts it, the answer
+      //     never comes, and the dialog leaves the Wi-Fi step out.
+      //
+      // So for this bridge alone the lines stay released, and a reset the
+      // flasher asks for is carried out the way that works. Which of the two
+      // resets it is follows from DTR at the moment RTS is let go: asserted
+      // means download mode, released means the firmware.
+      if ("SerialPort" in window) {
+        const { open, setSignals } = SerialPort.prototype;
+        const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const asked = new WeakMap();
+
+        // RTS first, and DTR repeated after it: the Windows driver sends a
+        // change of RTS only together with one of DTR.
+        const release = async (port) => {
+          await setSignals.call(port, { requestToSend: false });
+          await setSignals.call(port, { dataTerminalReady: true });
+          await setSignals.call(port, { dataTerminalReady: false });
+        };
+
+        // The board is held in reset for as long as bytes are going out. It
+        // comes up in download mode when RTS is let go before the last of
+        // them, and in its firmware when RTS outlasts them. 1024 bytes take
+        // 89 ms at 115200 baud, which leaves room for a slow browser. They
+        // are 0x55 because download mode works out the baud rate from what
+        // it receives first, and anything less regular leaves it deaf.
+        const restart = async (port, intoDownloadMode) => {
+          const writer = port.writable.getWriter();
+          try {
+            await setSignals.call(port, { requestToSend: true });
+            await setSignals.call(port, { dataTerminalReady: false });
+            const sent = writer.write(
+              new Uint8Array(intoDownloadMode ? 1024 : 1).fill(0x55),
+            );
+            await pause(intoDownloadMode ? 25 : 100);
+            await release(port);
+            await sent;
+            await pause(150);
+          } finally {
+            writer.releaseLock();
+          }
+        };
+
+        SerialPort.prototype.open = async function (options) {
+          await open.call(this, options);
+          const { usbVendorId, usbProductId } = this.getInfo();
+          if (usbVendorId !== 0x1a86 || usbProductId !== 0x55d3) return;
+          asked.set(this, { rts: false, dtr: false, reset: false });
+          await release(this);
+        };
+
+        SerialPort.prototype.setSignals = async function (signals) {
+          const lines = asked.get(this);
+          if (!lines) return setSignals.call(this, signals);
+          lines.rts = signals.requestToSend ?? lines.rts;
+          lines.dtr = signals.dataTerminalReady ?? lines.dtr;
+          if (lines.rts) {
+            lines.reset ||= !lines.dtr;
+          } else if (lines.reset) {
+            lines.reset = false;
+            await restart(this, lines.dtr);
+          }
+        };
+      }
+    </script>
+    <!--
+      An exact version, never a range. ESP Web Tools 10.5.0 to 10.5.2 leave the
+      DTR line asserted when they restart a board after writing it, which asks
+      for download mode again instead of the new firmware: the screen stays
+      dark and the dialog finishes without its Wi-Fi step. Before moving this,
+      install on both boards and see the Wi-Fi step appear on each.
+    -->
     <script
       type="module"
-      src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
+      src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"
     ></script>
     <script>
       // What this page installs: one image per board, named by

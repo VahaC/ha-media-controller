@@ -299,8 +299,21 @@ Download mode does not help when no port appears because of a charge-only
 cable, the wrong connector on the 4.3-inch board, or a missing driver for the
 board's USB-to-serial chip. Fix that first.
 
-If the install succeeds and the screen stays dark, the image was most likely
-the other board's. Choose the right board and install again.
+If the install finishes and the page does not offer **Wi-Fi**, the panel did
+not restart, so the new firmware is not running yet. The screen stays dark, and
+the page leaves the Wi-Fi step out because nothing answers it. There is no need
+to install again:
+
+1. Close the install dialog. It asks the panel only once, so restarting the
+   panel behind an open dialog changes nothing.
+2. Press **RESET** once, or unplug the panel and plug it back in without
+   holding **BOOT**.
+3. Wait about fifteen seconds. A panel that is not paired yet shows its code.
+4. Press **Connect and install**, pick the same port and choose
+   **Connect to Wi-Fi**.
+
+If the screen stays dark after **RESET** as well, the image was most likely the
+other board's. Choose the right board and install again.
 
 ### Recovering a panel whose Wi-Fi changed
 

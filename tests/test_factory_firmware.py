@@ -620,6 +620,31 @@ class InstallerSiteTests(unittest.TestCase):
         self.assertIn("versions.json", text)
         self.assertIn("esp-web-install-button", text)
 
+    def test_the_flasher_is_pinned_to_one_that_restarts_the_board(self) -> None:
+        # A range picks up a new flasher without a commit here. 10.5.0 to
+        # 10.5.2 restart a board they have written into download mode, and
+        # the dialog then ends without its Wi-Fi step.
+        versions = re.findall(
+            r"esp-web-tools@([^/\"]+)/", _read(INSTALLER / "index.html")
+        )
+        self.assertEqual(len(versions), 1)
+        self.assertRegex(versions[0], r"^\d+\.\d+\.\d+$")
+        self.assertNotIn(versions[0], {"10.5.0", "10.5.1", "10.5.2"})
+
+    def test_the_page_resets_the_board_behind_a_ch343(self) -> None:
+        # Without it the Waveshare board needs BOOT held to be flashed, is not
+        # restarted afterwards and is never offered the Wi-Fi step.
+        text = _read(INSTALLER / "index.html")
+        start = text.index('<script id="ch343-reset">')
+        script = text[start:text.index("</script>", start)]
+        # It has to be in place before the flasher opens a port, and must not
+        # touch the other board, whose bridge resets in the usual way.
+        self.assertLess(start, text.index("esp-web-tools@10"))
+        self.assertIn("0x1a86", script)
+        self.assertIn("0x55d3", script)
+        self.assertIn("SerialPort.prototype.open", script)
+        self.assertIn("SerialPort.prototype.setSignals", script)
+
     def test_the_page_checks_the_browser(self) -> None:
         text = _read(INSTALLER / "index.html")
         self.assertIn('"serial" in navigator', text)
