@@ -26,9 +26,17 @@ gboolean panel_pairing_store_token(const gchar *token,
                                    const gchar *config_entity,
                                    gchar **error_message);
 
-/* The entity Home Assistant named during pairing, or NULL when the panel has
- * never been paired on this installation. */
+/* The entity Home Assistant named during pairing or in a later status answer,
+ * or NULL when the panel has never been paired on this installation. */
 gchar *panel_pairing_config_entity(void);
+
+/* Whether a value Home Assistant sent can be the config sensor's entity ID:
+ * `sensor.<object_id>` in the character set Home Assistant itself allows, and
+ * no longer than an entity ID may be. */
+gboolean panel_pairing_config_entity_is_usable(const gchar *entity);
+
+/* Replaces the cached ID, so that the next start asks for the right one. */
+gboolean panel_pairing_store_config_entity(const gchar *entity);
 
 void panel_pairing_forget_code(void);
 

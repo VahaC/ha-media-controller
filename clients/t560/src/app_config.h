@@ -199,6 +199,10 @@ typedef struct {
     gchar *token;
     gchar *panel_id;
     gchar *config_entity;
+    /* Whether config_entity was set by hand in config.ini. Such an ID is the
+     * owner's decision, and Home Assistant naming another one in a status
+     * answer does not replace it. */
+    gboolean config_entity_pinned;
     guint poll_interval_ms;
     guint playlist_poll_interval_ms;
     PanelPlayerSkin player_skin;
@@ -212,6 +216,15 @@ typedef struct {
 
 AppConfig *app_config_load(gchar **error_message);
 void app_config_free(AppConfig *config);
+/* Follows the config sensor to the entity ID Home Assistant names in a status
+ * answer. TRUE when the ID changed, which is the caller's cue to read the
+ * sensor again. An ID that is missing, unusable, or the one already in use
+ * changes nothing and writes nothing, and one set in config.ini stays.
+ *
+ * It frees the previous config->config_entity, so nothing may hold on to that
+ * string across a trip through the main loop. */
+gboolean app_config_adopt_config_entity(AppConfig *config,
+                                        const gchar *entity);
 gchar *app_config_directory_path(void);
 gchar *app_config_cache_path(const gchar *name);
 

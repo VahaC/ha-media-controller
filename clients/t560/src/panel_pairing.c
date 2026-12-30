@@ -4,10 +4,15 @@
 
 #include <glib/gstdio.h>
 
+#include <string.h>
+
 #define DEVICE_ID_FILE "panel-id"
 #define PAIRING_CODE_FILE "pairing-code"
 #define CONFIG_ENTITY_FILE "config-entity"
 #define DEVICE_ID_HEX_LENGTH 8
+#define CONFIG_ENTITY_PREFIX "sensor."
+/* The longest entity ID Home Assistant accepts. */
+#define CONFIG_ENTITY_MAX_LENGTH 255
 
 static gchar *identity_path(const gchar *name)
 {
@@ -167,6 +172,28 @@ gchar *panel_pairing_config_entity(void)
     return entity;
 }
 
+gboolean panel_pairing_config_entity_is_usable(const gchar *entity)
+{
+    if (entity == NULL || !g_str_has_prefix(entity, CONFIG_ENTITY_PREFIX) ||
+        strlen(entity) > CONFIG_ENTITY_MAX_LENGTH) {
+        return FALSE;
+    }
+
+    const gchar *object_id = entity + strlen(CONFIG_ENTITY_PREFIX);
+    return *object_id != '\0' &&
+           strspn(object_id, "abcdefghijklmnopqrstuvwxyz0123456789_") ==
+               strlen(object_id);
+}
+
+gboolean panel_pairing_store_config_entity(const gchar *entity)
+{
+    gchar *path = app_config_cache_path(CONFIG_ENTITY_FILE);
+    gboolean stored = write_private_file(path, entity, NULL);
+
+    g_free(path);
+    return stored;
+}
+
 gboolean panel_pairing_store_token(const gchar *token,
                                    const gchar *config_entity,
                                    gchar **error_message)
@@ -182,11 +209,8 @@ gboolean panel_pairing_store_token(const gchar *token,
 
     /* Home Assistant derives the config sensor's entity ID from the device
      * name, so it is told rather than guessed. */
-    if (config_entity != NULL && *config_entity != '\0') {
-        gchar *entity_path = app_config_cache_path(CONFIG_ENTITY_FILE);
-        write_private_file(entity_path, config_entity, NULL);
-        g_free(entity_path);
-    }
+    if (config_entity != NULL && *config_entity != '\0')
+        panel_pairing_store_config_entity(config_entity);
 
     panel_pairing_forget_code();
     return TRUE;

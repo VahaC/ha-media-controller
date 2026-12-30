@@ -196,17 +196,17 @@ def async_internal_url(hass: HomeAssistant) -> str | None:
 
 
 @callback
-def async_config_entity_id(hass: HomeAssistant, entry: ConfigEntry) -> str:
-    """Return the entity ID of one panel's config sensor.
+def async_config_entity_id(hass: HomeAssistant, entry_id: str) -> str:
+    """Return the entity ID a panel's config sensor has now, or "".
 
-    The same lookup `provision.py` does, and for the same reason: Home
-    Assistant derives an entity ID from the device name, so a second panel
-    with the same name gets a suffix, and telling the panel which entity to
-    read removes the guesswork.
+    Home Assistant derives an entity ID from the device name, so a second
+    panel with the same name gets a suffix, and it changes the ID again when
+    the device is renamed. Telling the panel which entity to read removes the
+    guesswork, at pairing and in the answer to every status report.
     """
     return (
         er.async_get(hass).async_get_entity_id(
-            "sensor", DOMAIN, f"{entry.entry_id}_config"
+            "sensor", DOMAIN, f"{entry_id}_config"
         )
         or ""
     )
@@ -245,7 +245,7 @@ async def async_deliver_bootstrap(
         port=int(entry.data.get(CONF_PANEL_PORT) or 0),
         pending=pending,
         ha_url=entry.data.get(CONF_HA_URL) or async_internal_url(hass),
-        config_entity=async_config_entity_id(hass, entry),
+        config_entity=async_config_entity_id(hass, entry.entry_id),
     )
     if delivery is None:
         if pending is None:

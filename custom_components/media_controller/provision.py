@@ -39,7 +39,6 @@ from homeassistant.config_entries import (
     ConfigEntry,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
 
 from .const import CONF_PANEL_ID, DOMAIN
 from .entries import is_panel_entry
@@ -52,6 +51,7 @@ from .pairing import (
     STATUS_UNKNOWN_PANEL,
     PairingStore,
 )
+from .panel_provision import async_config_entity_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,22 +71,6 @@ def async_panel_entry(hass: HomeAssistant, panel_id: str) -> ConfigEntry | None:
         if is_panel_entry(entry) and entry.data.get(CONF_PANEL_ID) == panel_id:
             return entry
     return None
-
-
-@callback
-def _config_entity_id(hass: HomeAssistant, entry: ConfigEntry) -> str:
-    """Return the panel's config sensor.
-
-    Home Assistant derives an entity ID from the device name, so a second
-    panel with the same name gets a suffix. Telling the panel which entity to
-    read removes the guesswork, and with it a whole class of two-tablet bugs.
-    """
-    return (
-        er.async_get(hass).async_get_entity_id(
-            "sensor", DOMAIN, f"{entry.entry_id}_config"
-        )
-        or ""
-    )
 
 
 class PanelProvisionView(HomeAssistantView):
@@ -123,8 +107,8 @@ class PanelProvisionView(HomeAssistantView):
         # person finishes the rest of the form. Until then the panel is told
         # to keep asking, and the approval stays open.
         entry = async_panel_entry(self._hass, panel_id)
-        config_entity = "" if entry is None else _config_entity_id(
-            self._hass, entry
+        config_entity = "" if entry is None else async_config_entity_id(
+            self._hass, entry.entry_id
         )
         if not config_entity:
             return self.json(

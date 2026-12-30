@@ -41,6 +41,7 @@ TEST_OBJECTS = tests/test_json_helpers.o \
 	       tests/test_panel_cards.o \
 	       tests/test_panel_config.o \
 	       tests/test_panel_grid.o \
+	       tests/test_panel_pairing.o \
 	       src/json_helpers.o \
 	       src/panel_cards.o \
 	       src/panel_config.o \
@@ -48,7 +49,8 @@ TEST_OBJECTS = tests/test_json_helpers.o \
 	       src/panel_pairing.o \
 	       src/app_config.o
 TEST_DEPFILES = tests/test_json_helpers.d tests/test_panel_cards.d \
-		tests/test_panel_config.d tests/test_panel_grid.d
+		tests/test_panel_config.d tests/test_panel_grid.d \
+		tests/test_panel_pairing.d
 
 CPPFLAGS += -Isrc -Itests $(shell $(PKG_CONFIG) --cflags $(PACKAGES))
 CFLAGS ?= -Os

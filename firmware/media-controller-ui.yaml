@@ -400,9 +400,33 @@ select:
 # -- lost -- waiting out the other seven would only hold a frozen picture on
 # -- the wall for longer. The jobs behind it all keep their own clocks and
 # -- come round again by themselves.
+# --
+# -- watchdog_timeout is there because a request can outlast the task
+# -- watchdog, which restarts this device after five seconds without a feed. A
+# -- connection that fails returns without feeding it, and the poll cycle makes
+# -- two requests in one tick on purpose, so two timeouts in a row were six
+# -- seconds and a restart on nothing worse than weak Wi-Fi. With this set,
+# -- ESPHome restarts the watchdog on this allowance when a request begins and
+# -- on the usual five seconds when it ends, so each one is judged by itself.
+# -- Every read of a response body, an image or an update gets the same.
+# --
+# -- The longest one request can go unfed:
+# --
+# --   name lookup  21 s   lwIP gives a DNS server 1 + 1 + 2 + 3 = 7 s and
+# --                       tries up to three; the timeout below does not reach
+# --                       it. A .local name is asked for once, 7 s, which is
+# --                       past the five on its own. An IP address costs none.
+# --   connect       3 s
+# --   send          3 s   only a body too large for the socket's buffer
+# --                ----
+# --                27 s   the wait for the answer starts from a fresh feed
+# --
+# -- It is not a longer wait for anything: the timeout still decides when a
+# -- request gives up. --
 http_request:
   verify_ssl: false
   timeout: 3s
+  watchdog_timeout: 30s
 
 # -------------------- PLAYBACK PROGRESS (updates arc every second) --------------------
 interval:

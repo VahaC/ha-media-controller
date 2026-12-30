@@ -258,6 +258,9 @@ class ClientConfigSensor(SensorEntity):
         if self._untrack is not None:
             self._untrack()
             self._untrack = None
+        # Forgotten with the subscription, for the reason given in
+        # `_async_stop_tracking_player`.
+        self._tracked = set()
 
     @callback
     def _async_target_state_changed(self, event: Event) -> None:

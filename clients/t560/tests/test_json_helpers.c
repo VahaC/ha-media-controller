@@ -3,6 +3,7 @@
 #include "test_panel_cards.h"
 #include "test_panel_config.h"
 #include "test_panel_grid.h"
+#include "test_panel_pairing.h"
 
 #include <glib.h>
 
@@ -103,7 +104,9 @@ static void test_builder_serialization(void)
 
 int main(int argc, char **argv)
 {
-    g_test_init(&argc, &argv, NULL);
+    /* The pairing tests write to the configuration and cache directories, and
+     * a test run on a machine that is itself a panel must not touch its. */
+    g_test_init(&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
     g_test_add_func("/json/scalar-accessors", test_scalar_accessors);
     g_test_add_func("/json/string-arrays", test_string_arrays);
     g_test_add_func("/json/large-string-array", test_large_string_array);
@@ -113,5 +116,6 @@ int main(int argc, char **argv)
     panel_cards_tests_register();
     panel_config_tests_register();
     panel_grid_tests_register();
+    panel_pairing_tests_register();
     return g_test_run();
 }

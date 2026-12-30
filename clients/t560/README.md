@@ -300,7 +300,10 @@ if the cache is lost. Nothing on the tablet has to be edited to change them.
 Everything else — which entities this panel controls, their labels, and which
 controls each tile offers — is configured in Home Assistant and read from the
 panel's own config sensor, whose entity ID Home Assistant hands over during
-pairing.
+pairing. If that sensor is renamed later, for example because the device was
+given a name or a room, Home Assistant names the new ID in its answer to the
+panel's next status report and the panel follows it within about a minute. An
+ID set by hand as `config_entity` in `config.ini` wins and is never replaced.
 
 The token is not written by hand either. A panel without one shows a six-digit
 pairing code and asks Home Assistant for a token; Home Assistant creates one

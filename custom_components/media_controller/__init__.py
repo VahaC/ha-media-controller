@@ -70,7 +70,7 @@ from .panel_firmware import (
 )
 from .panel_layout import async_setup_layout_endpoint
 from .panel_provision import async_deliver_bootstrap
-from .panel_push import async_start_push
+from .panel_push import PanelPusher, async_start_push
 from .panel_state import (
     THEME_COLOR_DEFAULTS,
     THEME_OPACITY_DEFAULTS,
@@ -79,7 +79,11 @@ from .panel_state import (
     PanelTheme,
 )
 from .provision import PanelProvisionView
-from .devices import controller_device_info, panel_device_info
+from .devices import (
+    async_link_panel_device,
+    controller_device_info,
+    panel_device_info,
+)
 from .registry import RegistryEntry
 from .slots import (
     ClientConfiguration,
@@ -122,10 +126,10 @@ class PanelRuntime:
     loaded_at: float = 0.0
     cancel_presence: Callable[[], None] | None = None
     cancel_registry: Callable[[], None] | None = None
-    # Stops watching the two states this panel is sent rather than asked for.
-    # None for a panel whose config sensor did not exist when setup ran, which
-    # is a panel that polls -- see panel_push.py.
-    cancel_push: Callable[[], None] | None = None
+    # Watches the two states this panel is sent rather than asked for. None
+    # for a panel whose config sensor did not exist when setup ran, which is a
+    # panel that polls -- see panel_push.py.
+    pusher: PanelPusher | None = None
 
     async def async_shutdown(self) -> None:
         """Stop the timers and listeners a panel owns."""
@@ -135,9 +139,9 @@ class PanelRuntime:
         if self.cancel_registry is not None:
             self.cancel_registry()
             self.cancel_registry = None
-        if self.cancel_push is not None:
-            self.cancel_push()
-            self.cancel_push = None
+        if self.pusher is not None:
+            self.pusher.async_stop()
+            self.pusher = None
 
 
 @dataclass(slots=True)
@@ -528,7 +532,7 @@ async def _async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     panel_id = entry.data.get(CONF_PANEL_ID, "")
     runtime = PanelRuntime(
         client,
-        panel_device_info(entry, controller_entry, profile),
+        panel_device_info(entry, profile),
         state,
         panel_id,
         time.monotonic(),
@@ -536,6 +540,7 @@ async def _async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _async_remove_orphaned_entities(
         hass, entry, client, _panel_own_entities(entry, profile)
     )
+    async_link_panel_device(hass, entry, controller_entry, profile)
 
     # The panel's own user is what the status endpoint checks a report
     # against, so a panel paired before that field existed simply never
@@ -585,17 +590,24 @@ async def _async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     @callback
     def _async_entity_registry_updated(event: Any) -> None:
-        """Follow a registry element's target when its entity ID is renamed.
+        """Follow what this panel depends on when its entity ID is renamed.
 
         A `rid` is what a panel keys its own grid on precisely because entity
         IDs move, but the payload still has to carry the entity ID the target
         has now, and the panel should not have to wait for a reload to be told.
+        The payload travels in this panel's config sensor, which is renamed
+        with its device, so whatever pushes it follows that too.
+
+        The queue, the playlists and the skin select need nothing here: each
+        reports its own entity ID when Home Assistant adds it again.
         """
         if event.data.get("action") != "update":
             return
         if "entity_id" not in (event.data.get("changes") or {}):
             return
         client.async_refresh_registry_targets()
+        if runtime.pusher is not None:
+            runtime.pusher.async_follow_rename()
 
     runtime.cancel_registry = hass.bus.async_listen(
         er.EVENT_ENTITY_REGISTRY_UPDATED, _async_entity_registry_updated
@@ -627,7 +639,7 @@ async def _async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Nothing is pushed until the panel has reported a key, so this being
     # started here says only that Home Assistant is watching -- whether it
     # speaks is the panel's answer to give.
-    runtime.cancel_push = async_start_push(hass, entry, runtime)
+    runtime.pusher = async_start_push(hass, entry, runtime)
     return True
 
 

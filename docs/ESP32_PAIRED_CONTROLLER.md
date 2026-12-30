@@ -281,9 +281,23 @@ to the page, to GitHub, or to any build server — there is no per-user build:
 everybody with the same board installs the same file, and nothing about the
 network reaches anything but the board in front of you.
 
-If the port does not appear, or the install refuses to start, put the board
-into download mode by hand: hold **BOOT**, tap **RESET**, release **BOOT**,
-then press **Connect and install** again.
+If the install refuses to start, or stays on **Preparing installation** for
+more than a minute, put the board into download mode by hand. Nothing has been
+written to it at this point, so it is safe to unplug:
+
+1. Close the installer tab, which frees the port, and unplug the USB cable. If
+   a battery is connected to the board, unplug it too.
+2. Hold **BOOT** down and plug the cable back in.
+3. Release **BOOT** after a second or two. The screen may stay dark, which is
+   expected.
+4. Open the page again, choose your board and press **Connect and install**.
+
+To do the same without unplugging, hold **BOOT**, tap **RESET**, release
+**BOOT**, then press **Connect and install** again.
+
+Download mode does not help when no port appears because of a charge-only
+cable, the wrong connector on the 4.3-inch board, or a missing driver for the
+board's USB-to-serial chip. Fix that first.
 
 If the install succeeds and the screen stays dark, the image was most likely
 the other board's. Choose the right board and install again.

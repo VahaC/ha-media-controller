@@ -123,11 +123,13 @@ typedef struct {
     PanelApplication *application;
     PollRequestKind kind;
     guint index;
-    /* Owned by AppConfig, which outlives every request it started. */
-    const gchar *entity;
+    /* A copy, because the config sensor's ID can be replaced by a status
+     * answer while a request for the old one is still in flight. */
+    gchar *entity;
 } PollRequest;
 
 static gboolean poll_states(gpointer user_data);
+static void report_status(PanelApplication *application);
 static void start_panel(PanelApplication *application);
 
 /* A poll cycle fans out one request per configured entity, so the icon has to
@@ -149,6 +151,11 @@ static void note_poll_status(PanelApplication *application,
 
 static void apply_poll_status(PanelApplication *application)
 {
+    /* A panel that has never read a layout has no interface yet, only the
+     * placeholder, and nowhere to show an icon. */
+    if (application->ui == NULL)
+        return;
+
     panel_ui_set_status(application->ui,
                         application->poll_message != NULL
                             ? application->poll_message
@@ -1119,7 +1126,10 @@ static void update_config(PanelApplication *application, JsonObject *state,
 
 static void poll_request_free(gpointer user_data)
 {
-    g_free(user_data);
+    PollRequest *request = user_data;
+
+    g_free(request->entity);
+    g_free(request);
 }
 
 static void finish_poll_request(PanelApplication *application)
@@ -1258,6 +1268,7 @@ static void state_finished(guint status_code, GBytes *body,
         if (request->kind == POLL_REQUEST_PLAYLISTS) {
             PollRequest *parse_request = g_new(PollRequest, 1);
             *parse_request = *request;
+            parse_request->entity = g_strdup(request->entity);
             GTask *task = g_task_new(NULL, NULL, playlist_state_parsed,
                                      parse_request);
             g_task_set_priority(task, G_PRIORITY_DEFAULT_IDLE);
@@ -1297,7 +1308,7 @@ static void start_state_request(PanelApplication *application,
     request->application = application;
     request->kind = kind;
     request->index = index;
-    request->entity = entity;
+    request->entity = g_strdup(entity);
 
     application->poll_pending++;
     if (!home_assistant_client_get_state(
@@ -2022,7 +2033,17 @@ static gboolean poll_states(gpointer user_data)
     start_state_request(application, application->config->config_entity,
                         POLL_REQUEST_CONFIG, 0);
     if (application->config->layout.player_entity == NULL) {
-        /* Nothing else can be requested until the layout arrives. */
+        /* Nothing else can be requested until the layout arrives. A panel
+         * that is still waiting for its first one has no interface and so no
+         * status timer either, but its report has to go out all the same:
+         * the answer is what names the config sensor if it was renamed
+         * before this panel ever read it. */
+        if (application->ui == NULL &&
+            now >= application->next_status_report_us) {
+            system_status_read_battery(&application->battery);
+            panel_display_read(&application->display);
+            report_status(application);
+        }
         if (application->poll_pending == 0)
             apply_poll_status(application);
         return G_SOURCE_CONTINUE;
@@ -2081,6 +2102,43 @@ static gboolean update_clock(gpointer user_data)
     g_free(date_text);
     g_date_time_unref(now);
     return G_SOURCE_CONTINUE;
+}
+
+/* The answer to a report carries one thing this panel cannot learn any other
+ * way: the entity ID its config sensor has now. Home Assistant changes it
+ * when somebody names the device or picks a room for it, and the ID stored at
+ * pairing then answers 404 on every poll. An integration that predates the
+ * key sends none, and nothing changes. */
+static void status_report_finished(guint status_code, GBytes *body,
+                                   const GError *error, gpointer user_data)
+{
+    PanelApplication *application = user_data;
+
+    /* Nothing depends on a refused or lost report: it is simply sent again
+     * on the next tick, and the entities go unavailable meanwhile. */
+    if (error != NULL || status_code != 200 || body == NULL ||
+        g_bytes_get_size(body) == 0) {
+        return;
+    }
+
+    JsonParser *parser = NULL;
+    GError *parse_error = NULL;
+    if (!parse_state(body, &parser, &parse_error)) {
+        g_clear_error(&parse_error);
+        return;
+    }
+
+    JsonObject *answer = json_node_get_object(json_parser_get_root(parser));
+    if (app_config_adopt_config_entity(
+            application->config,
+            json_object_string(answer, "config_entity", NULL))) {
+        g_message("The config sensor is now %s",
+                  application->config->config_entity);
+        /* Does nothing while a cycle is in flight; the next one then reads
+         * the new sensor. */
+        poll_states(application);
+    }
+    g_object_unref(parser);
 }
 
 /* Home Assistant cannot ask a tablet anything, so the battery and the
@@ -2155,11 +2213,10 @@ static void report_status(PanelApplication *application)
     gchar *json = json_builder_to_string(builder);
     g_object_unref(builder);
 
-    /* Nothing depends on the answer: a refused or lost report is simply sent
-     * again on the next tick, and the entities go unavailable meanwhile. */
     home_assistant_client_post_path(application->client,
                                     "/api/media_controller/panel_status",
-                                    json, NULL, NULL, NULL);
+                                    json, status_report_finished, application,
+                                    NULL);
     g_free(json);
     application->next_status_report_us =
         g_get_monotonic_time() +

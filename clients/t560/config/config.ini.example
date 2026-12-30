@@ -17,7 +17,9 @@
 # hardware address so that two tablets never collide. Set this only to
 # override that, and it must match the ID the panel announces.
 #panel_id=t560
-# Set this only when that sensor was renamed in Home Assistant.
+# The panel learns this sensor's entity ID during pairing and follows it when
+# it is renamed in Home Assistant. An ID set here wins over both, and the panel
+# then no longer follows a rename.
 #config_entity=sensor.t560_config
 
 # Every key in this section is owned by Home Assistant, which offers them on

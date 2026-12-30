@@ -196,6 +196,12 @@ opens one page carrying the source choice and every room-entity list, so
 moving a panel to another Music Assistant player is a remapping like any
 other: the device keeps its token, its device, and its entity IDs.
 
+Renaming a panel in Home Assistant is safe, and so is letting Home Assistant
+change the entity IDs of its device when you name it or put it in an area. The
+panel finds its config sensor under the new ID by itself, within about a minute
+and without being paired again. This needs ESP32 firmware 0.7.0 or tablet panel
+0.8.0, or newer; an older panel keeps asking for the old ID.
+
 ### Room entities
 
 A panel's room controls are a list with no fixed length. *Configure* shows

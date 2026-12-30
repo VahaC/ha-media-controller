@@ -7,8 +7,7 @@ from homeassistant.const import Platform
 DOMAIN = "media_controller"
 
 # A source owns the config sensor and the two Music Assistant sensors, and
-# nothing else. Sensor first: it creates the controller device that every
-# panel device references as its via_device.
+# nothing else.
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 # A panel is a device with a display, a theme, and settings of its own, so it

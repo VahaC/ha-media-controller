@@ -266,6 +266,12 @@ client that finds them absent does the same. The setting is absent until
 somebody chooses, so an upgrade on its own changes no panel's behaviour. See
 **Screen off while playing** under **Panel settings**.
 
+**Following a renamed config sensor** was added after version 9 and moves no
+version number either. It is one optional key, `config_entity`, in the `200`
+answer to a status report. An older client ignores it and an older integration
+does not send it, so neither half has to be upgraded for the other. See **The
+answer to a report** under **Panel status endpoint**.
+
 ## Producer
 
 `custom_components/media_controller` creates one device per configured Music
@@ -1323,7 +1329,9 @@ same code checked again:
 client must refuse anything else, because it appends its own paths to this
 value. `config_entity` is the one entity ID a client is told; everything else
 is read out of it. Both, and the token, are what the client keeps in
-non-volatile storage, and all three must survive a reboot.
+non-volatile storage, and all three must survive a reboot. `config_entity` is
+the only one of them that can change afterwards without a new pairing: see
+**The answer to a report** under **Panel status endpoint**.
 
 Requirements on a client that serves these:
 
@@ -1515,8 +1523,37 @@ another's battery level.
   credentials in it, and silently ignores anything else: the value becomes a
   link offered on the strength of one HTTP request.
 
-Answers: `200` with `{"status": "ok"}`; `400` for an unusable body; `403` when
-the token belongs to another account; `404` when no loaded panel has that ID.
+### The answer to a report
+
+`200` for an accepted report:
+
+```json
+{"status":"ok","config_entity":"sensor.living_room_panel_config"}
+```
+
+`400` for an unusable body; `403` when the token belongs to another account;
+`404` when no loaded panel has that ID. Those three carry `status` alone.
+
+`config_entity` is the entity ID the panel's config sensor has **now**. Home
+Assistant looks it up in the entity registry by the sensor's unique ID for
+every answer. The key is optional, and it is omitted when the sensor is not
+registered.
+
+It exists because an entity ID is not permanent and a client is otherwise told
+it once, at pairing. Home Assistant itself offers to change the entity IDs of a
+device when somebody names it or puts it in an area, which is the first thing
+that happens to a new panel. The old ID then answers `404` for good, and the
+config sensor is what every other entity ID is read out of, so a client left on
+the old one can learn nothing more. The status report is the one exchange that
+goes on working, because it names the panel and not an entity.
+
+Rules for a client:
+
+- a client that stored a **different** ID replaces the stored one and reads its
+  config sensor again;
+- an absent or empty key changes nothing;
+- an ID set by hand in the client's own configuration file wins, and the key is
+  then ignored.
 
 ## Panel push endpoint
 

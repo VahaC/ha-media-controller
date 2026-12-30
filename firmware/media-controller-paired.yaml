@@ -725,7 +725,9 @@ globals:
     initial_value: "0"
 
   # -- The one entity Home Assistant names during pairing. Everything else is
-  # -- read out of it. --
+  # -- read out of it. Home Assistant names it again in the answer to every
+  # -- status report, because an entity ID changes when somebody renames the
+  # -- device or puts it in a room; see report_status. --
   - id: config_entity
     type: std::string
     restore_value: true
@@ -4160,7 +4162,13 @@ script:
                   json += buf;
                   id(last_report_page) = id(current_page);
                   return json;
-                capture_response: false
+                # -- Read for one optional key, config_entity; see the second
+                # -- lambda below. The buffer is allocated at its full size on
+                # -- every request, and this holds the whole answer with room
+                # -- to spare: about forty characters of JSON around an entity
+                # -- ID that Home Assistant itself stops at 255. --
+                capture_response: true
+                max_response_buffer_size: 512
                 on_response:
                   then:
                     # -- The second half of what confirms a new image. A
@@ -4173,6 +4181,59 @@ script:
                             response->status_code < 300) {
                           id(confirm_boot)->execute();
                         }
+                    # -- Where the config sensor is now. Home Assistant
+                    # -- changes entity IDs when somebody names the device or
+                    # -- picks a room for it, which is the first thing a
+                    # -- person does after adding one, and the ID stored at
+                    # -- pairing then answers 404 for ever. An integration
+                    # -- that predates the key sends none, and nothing
+                    # -- changes. --
+                    - lambda: |-
+                        if (response->status_code != 200) return;
+                        // -- Only a whole answer. json_field returns what it
+                        //    has when the closing quote never arrived, and
+                        //    half an entity ID is still spelled like one. --
+                        size_t end = body.find_last_not_of(" \t\r\n");
+                        if (end == std::string::npos || body[end] != '}')
+                          return;
+
+                        std::string entity = id(json_field)(body,
+                                                            "config_entity");
+                        // -- The usual answer, once a minute: the same ID.
+                        //    The global is left untouched, so nothing is
+                        //    written to flash. --
+                        if (entity.empty() || entity == id(config_entity))
+                          return;
+
+                        // -- It is appended to /api/states/, so nothing that
+                        //    could address another path gets in. The ceiling
+                        //    is max_restore_data_length of the global: a
+                        //    longer one would work until the next reboot and
+                        //    then be gone. media_controller_provision holds
+                        //    the ID it is given at pairing to the same
+                        //    two. --
+                        const std::string prefix = "sensor.";
+                        if (entity.size() <= prefix.size() ||
+                            entity.size() > 128 ||
+                            entity.compare(0, prefix.size(), prefix) != 0 ||
+                            entity.find_first_not_of(
+                                "abcdefghijklmnopqrstuvwxyz0123456789_",
+                                prefix.size()) != std::string::npos) {
+                          ESP_LOGW("room", "The config sensor named in the "
+                                           "status answer is not usable");
+                          return;
+                        }
+
+                        ESP_LOGI("room", "The config sensor is now %s",
+                                 entity.c_str());
+                        id(config_entity) = entity;
+                        // -- Read it on the next tick of the poll cycle and
+                        //    not from here: this request is still open, and
+                        //    a second one inside it would hold two
+                        //    connections and stall the loop for both. The
+                        //    clock is put further back than the longest wait
+                        //    the cycle knows, which is thirty seconds. --
+                        id(last_poll_ms) = millis() - 60000;
 
 # -------------------- THE POLL CYCLE --------------------
 # ESPHome cannot retune an interval at runtime, so the tick is fixed and each
@@ -4209,6 +4270,21 @@ interval:
               id(last_pairing_poll_ms) = now;
               id(poll_pairing)->execute();
             }
+            return;
+          }
+
+          // -- A status report that is overdue goes before everything else
+          //    and has the tick to itself. It normally waits, near the foot
+          //    of this lambda, for a tick the polls leave free, and on a
+          //    network where the two of them take longer than their own
+          //    interval there is no such tick: every one finds them due
+          //    again. The report would then never go out, and with it would go
+          //    the only answer that names a renamed config sensor and the
+          //    confirmation of a new image. It cannot repeat: the clock is
+          //    set before the report is sent, whatever becomes of it. --
+          if (now - id(last_report_ms) >= 65000) {
+            id(last_report_ms) = now;
+            id(report_status)->execute();
             return;
           }
 

@@ -106,8 +106,10 @@ class PanelPusher:
         caller does not have to treat it as a failure: the panel polls, and
         the next reload finds the sensor.
         """
-        self._config_entity = async_config_entity_id(self._hass, self._entry)
-        if not self._config_entity:
+        config_entity = async_config_entity_id(
+            self._hass, self._entry.entry_id
+        )
+        if not config_entity:
             # Said out loud rather than returned quietly. A pusher that never
             # started logs none of the reasons below either, so silence in the
             # log would otherwise be indistinguishable from everything working
@@ -120,14 +122,49 @@ class PanelPusher:
             )
             return False
 
-        self._cancel_config = async_track_state_change_event(
-            self._hass, [self._config_entity], self._async_config_changed
-        )
+        self._async_watch_config(config_entity)
         # The player is named inside the config payload, so the first
         # subscription to it comes from reading what is already there rather
         # than from waiting for the payload to change.
         self._async_follow_player()
         return True
+
+    @callback
+    def async_follow_rename(self) -> None:
+        """Watch the config sensor under the entity ID it has now.
+
+        Called for every entity renamed in Home Assistant, so finding that
+        this one did not move is the ordinary outcome.
+
+        Home Assistant answers the same registry event by removing the sensor
+        and adding it again under the new ID, and which of the two of us is
+        told first is not fixed. A sensor that is not back yet announces
+        itself with the state change this now watches for. One that is back
+        already has written its state unheard, so it is sent from here.
+        """
+        config_entity = async_config_entity_id(
+            self._hass, self._entry.entry_id
+        )
+        if not config_entity or config_entity == self._config_entity:
+            return
+        self._async_watch_config(config_entity)
+        if self._hass.states.get(config_entity) is not None:
+            self._async_follow_player()
+            self._async_schedule(CONFIG_PATH, config_entity)
+
+    @callback
+    def _async_watch_config(self, config_entity: str) -> None:
+        """Watch this entity as the panel's config sensor, and no other."""
+        if self._cancel_config is not None:
+            self._cancel_config()
+        # A delivery still waiting names the entity ID that is gone.
+        waiting = self._pending.pop(CONFIG_PATH, None)
+        if waiting is not None:
+            waiting.cancel()
+        self._config_entity = config_entity
+        self._cancel_config = async_track_state_change_event(
+            self._hass, [config_entity], self._async_config_changed
+        )
 
     @callback
     def async_stop(self) -> None:
@@ -336,8 +373,8 @@ def async_start_push(
     hass: HomeAssistant,
     entry: ConfigEntry,
     runtime: Any,
-) -> Callable[[], None] | None:
-    """Start pushing to one panel, returning what stops it again.
+) -> PanelPusher | None:
+    """Start pushing to one panel, returning what does it.
 
     A client whose profile does not serve the push routes is left alone
     entirely -- no listeners, and nothing logged. Polling is how that client
@@ -350,4 +387,4 @@ def async_start_push(
     if not pusher.async_start():
         return None
     _LOGGER.debug("Watching states to push to panel %s", entry.title)
-    return pusher.async_stop
+    return pusher

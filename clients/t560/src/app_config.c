@@ -169,6 +169,7 @@ static gboolean load_key_file(AppConfig *config, gchar **error_message)
                                        NULL);
         config->config_entity = read_string(file, "home_assistant",
                                             "config_entity", NULL);
+        config->config_entity_pinned = config->config_entity != NULL;
         config->poll_interval_ms = (guint)CLAMP(
             read_integer(file, "panel", "poll_interval_ms",
                          PANEL_DEFAULT_POLL_MS),
@@ -207,9 +208,10 @@ static gboolean load_key_file(AppConfig *config, gchar **error_message)
         config->panel_id = panel_pairing_device_id();
 
     /* Home Assistant derives the config sensor's entity ID from the device
-     * name, so it is handed over during pairing rather than guessed. The
-     * derived name below is only a fallback for an installation that was
-     * paired before the value was stored. */
+     * name, so it is handed over during pairing rather than guessed, and
+     * again in every status answer in case it was renamed since. The derived
+     * name below is only a fallback for an installation that was paired
+     * before the value was stored. */
     if (config->config_entity == NULL)
         config->config_entity = panel_pairing_config_entity();
     if (config->config_entity == NULL) {
@@ -251,6 +253,23 @@ AppConfig *app_config_load(gchar **error_message)
     }
     load_token(config);
     return config;
+}
+
+gboolean app_config_adopt_config_entity(AppConfig *config,
+                                        const gchar *entity)
+{
+    if (config->config_entity_pinned ||
+        !panel_pairing_config_entity_is_usable(entity) ||
+        g_strcmp0(config->config_entity, entity) == 0) {
+        return FALSE;
+    }
+
+    /* A cache that cannot be written is logged there and costs only the next
+     * start, which learns the ID again from its first status report. */
+    panel_pairing_store_config_entity(entity);
+    g_free(config->config_entity);
+    config->config_entity = g_strdup(entity);
+    return TRUE;
 }
 
 void app_config_free(AppConfig *config)

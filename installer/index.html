@@ -1323,6 +1323,11 @@
                   <li>
                     Choose <strong>Install Media Controller</strong> and confirm
                     erasing the device. The first install takes about a minute.
+                    If it stays on <strong>Preparing installation</strong> for
+                    more than a minute,
+                    <a href="#boot-button"
+                      >start the board with the <kbd>BOOT</kbd> button held</a
+                    >.
                   </li>
                   <li>
                     When it finishes, the same dialog offers
@@ -1534,16 +1539,36 @@
                   </li>
                 </ul>
 
-                <h3 class="term__subtitle">
-                  The port is there but the install fails to start
+                <h3 class="term__subtitle" id="boot-button">
+                  The port is there, but the install fails to start or stays on
+                  “Preparing installation”
                 </h3>
-                <p>Put the board into its download mode by hand:</p>
+                <p>
+                  Nothing has been written to the board at this point, so it is
+                  safe to unplug it. Start it in download mode by hand:
+                </p>
                 <ol class="steps">
-                  <li>Hold <kbd>BOOT</kbd> down.</li>
-                  <li>Press and release <kbd>RESET</kbd>.</li>
-                  <li>Release <kbd>BOOT</kbd>.</li>
-                  <li>Press <strong>Connect and install</strong> again.</li>
+                  <li>
+                    Close this tab, which frees the port, and unplug the USB
+                    cable. If a battery is connected to the board, unplug it
+                    too.
+                  </li>
+                  <li>
+                    Hold <kbd>BOOT</kbd> down and plug the cable back in.
+                  </li>
+                  <li>
+                    Release <kbd>BOOT</kbd> after a second or two. The screen
+                    may stay dark, which is expected.
+                  </li>
+                  <li>
+                    Open this page again, choose your board and press
+                    <strong>Connect and install</strong>.
+                  </li>
                 </ol>
+                <p>
+                  To do the same without unplugging, hold <kbd>BOOT</kbd>, press
+                  and release <kbd>RESET</kbd>, then release <kbd>BOOT</kbd>.
+                </p>
                 <p>
                   Both buttons are on the back of the board. After a successful
                   install the panel restarts on its own; if it does not, press

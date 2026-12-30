@@ -26,6 +26,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
 from .const import DATA_PANELS, DOMAIN
+from .panel_provision import async_config_entity_id
 from .panel_state import PanelState
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +37,21 @@ STATUS_OK = "ok"
 STATUS_UNKNOWN_PANEL = "unknown_panel"
 STATUS_WRONG_PANEL = "wrong_panel"
 STATUS_INVALID_REPORT = "invalid_report"
+
+
+def accepted_answer(config_entity: str) -> dict[str, str]:
+    """Return what an accepted report is answered with.
+
+    The panel was told its config sensor once, at pairing, and Home Assistant
+    changes that entity ID when the device is renamed. This answer is the one
+    thing that still reaches a panel then, since a report names the panel and
+    not an entity. Without an ID the key is left out, which tells the panel to
+    keep what it has.
+    """
+    answer = {"status": STATUS_OK}
+    if config_entity:
+        answer["config_entity"] = config_entity
+    return answer
 
 
 class PanelRegistration:
@@ -167,7 +183,11 @@ class PanelStatusView(HomeAssistantView):
         self._unclaimed.discard(panel_id)
         registration.state.apply_report(payload)
         self._async_update_device(registration)
-        return self.json({"status": STATUS_OK})
+        return self.json(
+            accepted_answer(
+                async_config_entity_id(self._hass, registration.entry_id)
+            )
+        )
 
     def _async_update_device(self, registration: PanelRegistration) -> None:
         """Put what a report says about the panel itself on its device.
