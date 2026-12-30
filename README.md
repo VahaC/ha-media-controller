@@ -56,11 +56,9 @@ paired panel. See
 
 ## Quick start
 
-1. Install the **Media Controller** integration: press the button at the top of
-   this page, confirm adding the repository, and select **Install**. Without the
-   button, open **Settings → Marketplace**, select **Add from link**, and enter
-   `https://github.com/VahaC/ha-media-controller`. Home Assistant asks you to
-   connect a GitHub account the first time you add a repository this way.
+1. Install the **Media Controller** integration: open **Settings →
+   Marketplace**, search for **Media Controller**, open it, and select
+   **Install**. The button at the top of this page opens the same page.
    Then point the integration at a Music Assistant player. That creates a
    **media player source** — the thing every client plays from, and the reason
    this step comes first. Home Assistant lists it under *Services*, because it

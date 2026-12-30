@@ -36,18 +36,12 @@ build one on the spot.
    version, see [Home Assistant 2026.10 or older](#home-assistant-202610-or-older).
 2. The official Music Assistant integration with at least one exposed
    `media_player` entity.
-3. A GitHub account. The Marketplace needs one to add a repository that is not in
-   its catalog, and to keep it up to date.
 
 ## Install
 
-This repository is not in the Marketplace catalog, so it is added from a link:
-
-1. Open **Settings → Marketplace** and select **Add from link**.
-2. Enter `https://github.com/VahaC/ha-media-controller` and select **Add**. If
-   GitHub is not connected yet, the Marketplace asks for that first.
-3. Open **Media Controller** in the list and select **Install**. Restart Home
-   Assistant if it asks for it.
+1. Open **Settings → Marketplace** and search for **Media Controller**.
+2. Open it, select **Install**, check the version, and select **Install** again.
+3. Restart Home Assistant if it asks for it.
 4. Open **Settings → Devices & services → Add integration**, unless the setup
    page has already opened by itself.
 5. Select **Media Controller**.
@@ -60,12 +54,20 @@ A source has nothing else to configure. Its *Configure* asks the same one
 question, so that a source can be moved to another player without being
 deleted.
 
+### Not in the search results?
+
+Select **Add from link** in the Marketplace, enter
+`https://github.com/VahaC/ha-media-controller`, select **Add**, and continue
+from step 2. This way needs a GitHub account, and the Marketplace asks you to
+connect it. An installation added from a link moves to the catalog by itself.
+
 ### Home Assistant 2026.10 or older
 
 The Marketplace is HACS, built into Home Assistant since 2026.11. An older
-version still uses HACS itself: add the same address there as a custom
-**Integration** repository. After the upgrade to 2026.11, Home Assistant moves
-the repository and the installed integration to the Marketplace by itself.
+version still uses HACS itself: search for **Media Controller** there, select
+**Download**, restart Home Assistant, and continue from step 4. After the
+upgrade to 2026.11, Home Assistant moves the repository and the installed
+integration to the Marketplace by itself.
 
 ### What a source creates
 
@@ -556,9 +558,8 @@ supported. This icon reads on both themes, so they are not shipped.
   in the config flow dialog, and on the device page with no further setup.
 - **Older Home Assistant versions** ignore the folder and fall back to the CDN.
 - **The Marketplace** serves the same local files once the integration is
-  installed. Before that it looks in the Marketplace catalog and in
-  <https://github.com/home-assistant/brands>, and this integration is in
-  neither, so a new user sees a placeholder until they press Install.
+  installed. Before that it shows the copy its catalog keeps of the `brand/`
+  folder.
 
 ### Reaching an already-installed instance
 
