@@ -47,9 +47,6 @@ carry the same chip, so a browser cannot tell them apart and an image of the
 wrong board installs without an error and leaves the screen dark. That does no
 harm. Install again with the right one.
 
-The firmware for the 4.3-inch board compiles and has not been run on hardware
-yet.
-
 There is no ESPHome Device Builder route for the 4.3-inch board. It is
 installed from the web installer and updated from Home Assistant.
 
