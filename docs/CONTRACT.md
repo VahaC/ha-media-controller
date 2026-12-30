@@ -228,6 +228,44 @@ which simply sends no `theme` and receives no `diagnostics`. The removal is
 not additive, and is admissible only because the single client that read
 `slots` is deleted in the same change. See **Version compatibility**.
 
+**A second ESP32 board** was added after version 9 and moves no version
+number, for the same reason **Card appearance** did not. The paired firmware
+now runs on two boards, and each is a client of its own with a profile of its
+own:
+
+| Client | `profile` | `board` | Display |
+| --- | --- | --- | --- |
+| ESP32-S3 panel | `esp32_s3_panel` | `esp32-s3-4848s040` | 480 x 480 |
+| ESP32-S3 panel 4.3" | `esp32_s3_panel_43` | `waveshare-s3-touch-lcd-4.3` | 800 x 480, or 480 x 800 turned |
+
+They run the same firmware, so whatever this document says of the paired
+ESP32, or of the ESP32-S3 panel in a table that has one row for it, is true of
+both unless the 4.3-inch board is named separately. Five things are new, and
+none of them reaches a client or an integration already in the field in a form
+it has to understand:
+
+- one value of `profile`, which only the new board announces. An integration
+  that does not know it has to be upgraded before that board is added, and
+  nothing else in the house is affected. See **The discovery record**;
+- a client may have a backlight that only switches. It reports
+  `brightness: -1`, which this document already defined, and Home Assistant
+  creates no brightness number for it. See **Entities**;
+- one key in the firmware manifest, `board`, and one rule for the client that
+  reads it. See **Panel firmware endpoint**;
+- one key in the status report, `board`, by which Home Assistant notices a
+  panel that was added as the wrong one of the two. See **The board a panel
+  reports**;
+- one key in the release index, `boards`. See **The release index**.
+
+**Screen off while playing** was added after version 9 and moves no version
+number either. It is one key in `settings`, `screen_off_while_playing`, and one
+top-level attribute of a panel's config sensor, `player_playing`. Nothing
+already in the payload changes shape, and neither half has to be upgraded for
+the other: a client that knows neither key goes on doing what it did, and a
+client that finds them absent does the same. The setting is absent until
+somebody chooses, so an upgrade on its own changes no panel's behaviour. See
+**Screen off while playing** under **Panel settings**.
+
 ## Producer
 
 `custom_components/media_controller` creates one device per configured Music
@@ -263,10 +301,11 @@ them, except where a client says otherwise below:
 | `select.<panel>_page` | select | The page the panel is showing |
 | `select.<panel>_player_skin` | select | `player_skin`; options are the client's own |
 | `switch.<panel>_screen` | switch | Backlight on or off |
-| `number.<panel>_screen_brightness` | number | Backlight level, percent |
+| `number.<panel>_screen_brightness` | number | Backlight level, percent, where the client can dim it |
 | `number.<panel>_poll_interval` | number | `poll_interval_ms`, in seconds |
 | `number.<panel>_playlist_poll_interval` | number | `playlist_poll_interval_ms`, in seconds |
 | `number.<panel>_screen_off` | number | `screen_off_seconds` |
+| `switch.<panel>_screen_off_while_playing` | switch | `screen_off_while_playing` |
 | `select.<panel>_screen_rotation` | select | `screen_rotation`, in clockwise degrees |
 | `button.<panel>_restart` | button | Restart the panel application |
 | `update.<panel>_firmware` | update | A newer firmware, where the client can install one |
@@ -279,6 +318,20 @@ options are that client's own names — see **Panel settings** below. A client
 that draws one interface gets no such entity. `screen_rotation` works the same
 way: its options are the angles the client's profile says it can apply.
 
+`switch.<panel>_screen_off_while_playing` is a setting and
+`switch.<panel>_screen` is not, although both are switches. The first is what
+Home Assistant wants, so it is available whether or not the panel is reporting,
+and until somebody uses it, it shows what the client's profile says that client
+does on its own: off for both ESP32 boards, on for the T560. The second is what
+the backlight is doing now.
+
+`screen_brightness` exists only for a client whose profile says its backlight
+can be dimmed. The ESP32-S3 panel 4.3" switches its backlight through an I/O
+expander and has no level to set, so it has no such entity: `switch.<panel>_screen`
+is the whole of what its backlight does. That is a different case from a client
+that has a level and cannot write it, which keeps the entity and leaves it
+unavailable; see `brightness` under **Panel status endpoint**.
+
 A panel whose profile carries a **theme** — the paired ESP32 firmware — has
 twelve more, all of them configuration entities, and they are the twelve keys
 of the `theme` block above:
@@ -288,11 +341,12 @@ of the `theme` block above:
 | `text.<panel>_color_<name>` | text | One of the eight colours, as `#RRGGBB` |
 | `number.<panel>_opacity_<name>` | number | One of the four opacities, 0 – 255 |
 
-A panel whose profile says it **reports diagnostics** — again the paired ESP32
-firmware — has seven more, all of them diagnostic entities and all of them
-unavailable until the matching key arrives in a status report. Every one
-except `sensor.<panel>_reset_reason` is **disabled by default** — enable it
-from the entity's settings when a panel needs debugging:
+A panel whose profile says it **reports diagnostics** and **accepts a push** —
+again the paired ESP32 firmware — has fourteen more, all of them diagnostic
+entities. `sensor.<panel>_reset_reason` and `sensor.<panel>_push_state` are
+enabled by default. The other twelve are **disabled by default**: enable one
+from the entity's settings when a panel needs debugging. Every one that reads a
+key of `diagnostics` is unavailable until that key arrives in a status report:
 
 | Entity | Platform | Purpose |
 | --- | --- | --- |
@@ -302,7 +356,14 @@ from the entity's settings when a panel needs debugging:
 | `sensor.<panel>_heap_fragmentation` | sensor | `diagnostics.heap_fragmentation`, percent |
 | `sensor.<panel>_psram_free` | sensor | `diagnostics.psram_free`, bytes |
 | `sensor.<panel>_loop_time` | sensor | `diagnostics.loop_time`, milliseconds |
+| `sensor.<panel>_http_ms` | sensor | `diagnostics.http_ms`, milliseconds |
+| `sensor.<panel>_parse_ms` | sensor | `diagnostics.parse_ms`, milliseconds |
+| `sensor.<panel>_display_fps` | sensor | `diagnostics.display_fps`, hertz |
+| `sensor.<panel>_display_desyncs` | sensor | `diagnostics.display_desyncs`, count |
+| `sensor.<panel>_display_flushes` | sensor | `diagnostics.display_flushes`, count |
+| `sensor.<panel>_display_jitter_us` | sensor | `diagnostics.display_jitter_us`, microseconds |
 | `sensor.<panel>_reset_reason` | sensor | `diagnostics.reset_reason`, text |
+| `sensor.<panel>_push_state` | sensor | Whether Home Assistant pushes to the panel, and what is missing when it does not; worked out from `push_key` |
 
 A client that does not report a block gets none of the entities that read it,
 rather than a row of sensors that are unavailable for the life of the
@@ -380,10 +441,12 @@ the three entities every client is pointed at. The panel payload is:
   "revision": 2098342174,
   "contract_version": 9,
   "skin_select": "select.kitchen_tablet_player_skin",
+  "player_playing": true,
   "settings": {
     "poll_interval_ms": 1000,
     "playlist_poll_interval_ms": 60000,
     "screen_off_seconds": 30,
+    "screen_off_while_playing": false,
     "player_skin": "cassette"
   },
   "theme": {
@@ -462,6 +525,18 @@ Real attributes, not an encoded string. Rules a client must follow:
   in `settings.player_skin`. It is outside `revision` for the same reason
   `contract_version` is: which entity holds the skin is not layout. A client
   that finds it absent simply has no local skin picker to offer.
+- `player_playing` says whether the entity named in `player` is playing, and is
+  sent **only to panels**. It is `true` while that entity's state is `playing`
+  and `false` for everything else: paused, idle, unavailable, or an entity that
+  does not exist. It is here and not only on the player because a client polls
+  the player on the pages that draw it, while its screen timeout runs on all of
+  them, and this payload is the one read on all of them. The sensor is written
+  when the value changes and not on any other change of the player, so volume,
+  position and a new title cost a client nothing. It is outside `revision`, or
+  every pause would rebuild the room page. It is for the timeout: a client goes
+  on drawing the player page from the player itself. Absent means an integration
+  from before the key, and a client then goes by whatever it knows of the player
+  on its own.
 - `contract_version` is the version of this document the integration
   implements. It is sent to every client, panel or not, so that a client can
   see whether the other half of the contract is behind it. An absent value
@@ -553,11 +628,15 @@ client profile allows, in any of the groups below, and removes them again.
 `entity_limit` is how many elements the profile allows in total, across every
 group. It is per client, because the limits answer different questions: the
 tablet's registry never travels into a firmware image, and the ESP32's does.
+An ESP32's is also the number of cells in its room grid, which is why its two
+boards differ: 8 x 8 on the square display, and 10 x 6 or 6 x 10 on the
+4.3-inch one.
 
 | Client | `entity_limit` |
 | --- | --- |
 | T560 panel | 100 |
 | ESP32-S3 panel | 64 |
+| ESP32-S3 panel 4.3" | 60 |
 | Source | — (not a client; it has no registry) |
 
 The groups, in payload order:
@@ -925,6 +1004,13 @@ orientation unchanged. Older clients ignore this additive field (contract 7).
 Clients rotate touch coordinates together with the display and preserve the
 wake-touch guard.
 
+On a display that is not square the angle is also the choice between two
+layouts, and there is no second setting for that. The normal orientation of the
+ESP32-S3 panel 4.3" is landscape, so 0 and 180 draw its 800 x 480 layout and 90
+and 270 its 480 x 800 one. Which widgets go where, and that a person's room
+cards are arranged separately for each, is the client's own business and
+appears nowhere in this payload.
+
 `settings` is a desired configuration, not an event: the newest payload simply
 wins, and a client adopts it without acknowledging it. It is what used to be
 edited in `config.ini` over SSH.
@@ -934,8 +1020,9 @@ edited in `config.ini` over SSH.
 | `poll_interval_ms` | milliseconds | 500 – 30000 |
 | `playlist_poll_interval_ms` | milliseconds | 10000 – 3600000 |
 | `screen_off_seconds` | seconds | 0, or 5 – 3600 |
+| `screen_off_while_playing` | boolean | `true`, `false`, or absent |
 | `player_skin` | name | the client's own, or absent |
-| `screen_rotation` | clockwise degrees | T560: 0, 180; ESP32-S3 panel: 0, 90, 180, 270; or absent |
+| `screen_rotation` | clockwise degrees | T560: 0, 180; ESP32-S3 panel and ESP32-S3 panel 4.3": 0, 90, 180, 270; or absent |
 
 Home Assistant clamps every value before it sends one; a client clamps again
 rather than trusting the payload. `screen_off_seconds` is 0 for never.
@@ -944,6 +1031,53 @@ Both panels apply `screen_off_seconds`. The paired ESP32 did not until
 version 9, because a *Screen Timeout* number on its own ESPHome device owned
 the value and had a narrower range; that number is gone and this is the only
 owner left.
+
+#### Screen off while playing
+
+`screen_off_while_playing` decides whether that timeout may turn the display
+off while music plays. `true` means it works during playback exactly as it does
+in silence; `false` means it does not turn the display off while music is
+playing.
+
+The rule is the same on every client:
+
+- with `false`, the timeout is counted from the last activity **or from the
+  last moment music was playing, whichever is later**. Pausing therefore gives
+  the full timeout, and the gap between two tracks, in which a player may report
+  `idle` for a moment, does not turn the display off;
+- with `true`, only activity counts.
+
+Whether music is playing is `player_playing`, above. A client that also reads
+the player itself may use that as well, because it can be the quicker of the
+two. Whichever spoke last is believed, and a config payload identical to the
+one before it has spoken too: a client that skips those still reads this one
+key from them.
+
+**When Home Assistant is lost, the last answer stands until the next payload**,
+on every client. If music was playing at that moment and the setting is
+`false`, the display stays on until Home Assistant answers again, even if the
+music has stopped in the meantime, because the client cannot know that it has.
+It does not assume so after a while either: that would turn the display off
+during playback whenever Home Assistant restarts. If music was not playing, the
+timeout runs as usual.
+
+What the setting does not do:
+
+- it governs the inactivity timeout and nothing else. A Power button, the
+  `display` command and any other explicit request turn the display off while
+  music plays, whatever this says;
+- it never turns a dark display on, neither when it changes nor when music
+  starts;
+- with `screen_off_seconds` 0 there is no timeout, so it changes nothing.
+
+**Absent is not a default** here either. It means nobody has chosen, and the
+client keeps doing what it did before the key existed, which is not the same
+thing on every client:
+
+| Client | While the key is absent |
+| --- | --- |
+| T560 panel | as `true`: the timeout works, playing or not |
+| ESP32-S3 panel, ESP32-S3 panel 4.3" | as `false`: the display stays on while music plays |
 
 Both intervals are the rate at which a payload is re-read *while the page that
 draws it is the page on screen*. `poll_interval_ms` still paces the config
@@ -962,7 +1096,7 @@ client it is talking to actually draws.
 | Client | Names | What a name selects |
 | --- | --- | --- |
 | T560 panel | `modern`, `cassette` | The whole interface — player page, navigation bar and room controls alike |
-| ESP32-S3 panel | `classic`, `minimal_ring`, `cover_card` | Which of the three home layouts the firmware shows |
+| ESP32-S3 panel, ESP32-S3 panel 4.3" | `classic`, `minimal_ring`, `cover_card` | Which of the three home layouts the firmware shows |
 | Source | — | Not a panel; it is sent no `settings` block at all |
 
 Three rules make that workable across versions:
@@ -1022,6 +1156,9 @@ Rules:
   overtaken by events, and a restart that has happened must not happen again on
   every boot;
 - `state` is `on` or `off`. Any other value is ignored.
+- `brightness` is never sent to a client whose profile says its backlight only
+  switches, because nothing in Home Assistant can issue it for that client.
+  One that receives it anyway ignores it.
 - `page` names a client page. **Which pages exist is the client's business**,
   so a client ignores a name it does not have rather than guessing at one.
   The pages of the T560 panel are `player`, `queue`, `playlists`, and `room`;
@@ -1089,7 +1226,7 @@ Rules:
   no block;
 - `theme` is outside `revision`. Restyling is not layout.
 
-## Discovery and pairing## Discovery and pairing
+## Discovery and pairing
 
 Nothing below changes a payload or an entity, and no client has to do anything
 differently than it did. It is written down because it is now a **two-sided**
@@ -1103,7 +1240,7 @@ Every panel announces `_media-controller._tcp.local.` with three TXT records:
 
 ```text
 panel_id   the client's stable identity, unique per device and never reused
-profile    which kind of client it is: t560, esp32_s3_panel
+profile    which kind of client it is: t560, esp32_s3_panel, esp32_s3_panel_43
 name       what to call it in the setup form
 ```
 
@@ -1111,6 +1248,21 @@ name       what to call it in the setup form
 writes on its first run. It is the key of everything: the config entry's unique
 ID, the status endpoint's ownership check, and the layout backup are all keyed
 on it.
+
+`profile` is stored when the panel is added and not read again, so **an
+integration has to be new enough to know the name before the panel is added**.
+One that does not know it falls back to the first profile it has, the T560
+tablet's, and stores that: the panel is then sent a tablet's registry limit
+and is offered no firmware, and upgrading the integration afterwards does not
+change what was stored. Upgrade first; a panel already added too early is
+removed and paired again. The upgraded integration says so itself, because the
+panel reports a `board` and a tablet has none.
+
+A client that polls for its token instead of being discovered sends no
+`profile`, and its `panel_id` does not separate the two ESP32 boards: both use
+a MAC address. The pairing form therefore asks, and the answer matters beyond
+what the panel draws — it is what decides which board's firmware the panel is
+offered.
 
 ### The port decides the direction
 
@@ -1249,7 +1401,10 @@ another's battery level.
   one whose display state is unknown, sends `false` and the matching entities
   stay unavailable rather than reporting zero.
 - `percent` and `brightness` are 0 – 100; anything else is discarded. Use -1
-  for a backlight that exists but cannot be written by this session.
+  for a backlight that exists but cannot be written by this session, and for
+  one that has no level at all and only switches. A client decides the second
+  from its own hardware, and still reports `on` as usual: `on` is what the
+  backlight does, `brightness` is how far.
 - Booleans must be real JSON booleans; `1` is not `true`.
 - `http_ms` is the longest single HTTP exchange the client made since its
   last report, in milliseconds, and it is read beside `loop_time` rather than
@@ -1300,6 +1455,15 @@ another's battery level.
   It is optional in the sense that an older panel does not send one, and an
   absent value is read as "older than the integration" rather than as an
   error — see **Version compatibility** below.
+- `board` is the hardware the firmware was built for: `esp32-s3-4848s040` or
+  `waveshare-s3-touch-lcd-4.3`, the same slugs the firmware manifest and the
+  release index use. Both ESP32 panels send it, in every report. The T560 panel
+  runs no published firmware and sends none, which is why the example has none.
+  It is read as untrusted input: lower-case letters, digits, `.`, `_` and `-`,
+  at most 64 characters. A value of any other shape is taken for a board nobody
+  has and never for an absent one, because absent has a meaning of its own.
+  Home Assistant compares it with the panel's profile and chooses no image by
+  it. See **The board a panel reports**.
 - `page` is the page the client is showing, from the same closed list the
   `page` command takes. A name Home Assistant does not offer is dropped, so
   the select entity never holds an option it does not have.
@@ -1413,7 +1577,8 @@ What Home Assistant guarantees:
 
 - it pushes only to a client that reported a key, and it sends that key;
 - it pushes on change, not on a clock, and it coalesces a burst of changes to
-  one delivery;
+  one delivery. Playback starting or stopping moves both payloads, because the
+  config sensor carries `player_playing`;
 - it does not retry. A delivery that fails is left to the client's fallback,
   because a queue of retries aimed at a client that is rebooting arrives as
   exactly the burst these routes exist to avoid.
@@ -1609,6 +1774,46 @@ is over the ceiling.
 A client uses it twice: once after every local save, so the copy is current,
 and once when a person asks for the layout to be restored. Nothing polls it.
 
+### What the ESP32 panels store
+
+Home Assistant reads none of this. It is written down because two boards now
+share the format, and a panel must not take the other one's copy for its own.
+
+The square 480 x 480 panel has one arrangement:
+
+```json
+{"v": 1, "cols": 8, "rows": 8,
+ "cards": [{"x": 0, "y": 0, "w": 2, "h": 2, "rid": "a3f1c92d"}]}
+```
+
+Geometry is in cells and `rid` names the registry element. `icon` may follow
+it in a layout written before icons moved to the registry.
+
+A panel whose display is not square, today the ESP32-S3 panel 4.3", has one
+for each way it can hang. The top level is the landscape one, in the same
+shape, and `portrait` holds the other:
+
+```json
+{"v": 1, "cols": 10, "rows": 6, "cards": [],
+ "portrait": {"cols": 6, "rows": 10, "cards": []}}
+```
+
+- both are always written, whichever of them was edited, so a copy is never
+  half of what the panel shows;
+- a card's name and icon are not in it. They belong to the registry element
+  and are the same in both arrangements;
+- a panel restores a copy only when every grid in it is its own, and otherwise
+  says why and keeps what it has. The copy is kept per `panel_id`, which is
+  the hardware address, so a foreign one means that this panel once ran
+  another board's firmware. A document that names no grid at all is taken to
+  be from the panel reading it;
+- after a restore the 4.3-inch panel leaves out cards whose element is no
+  longer in the registry.
+
+This did not raise `contract_version`. No payload, endpoint or status code
+changed, Home Assistant stores the second form exactly as it stored the first,
+and a 480 x 480 panel still writes the bytes it always did.
+
 ## Panel firmware endpoint
 
 ```text
@@ -1639,8 +1844,9 @@ a URL, an MD5 and HTTP Basic credentials, and nothing else. So:
   for that panel. It answers only about that panel's own pending build;
 - the **image** route is unauthenticated by necessity, and guarded by the
   single-use nonce the manifest handed out. The nonce is not the token and
-  grants nothing else: it names one panel and one version, it is spent the
-  first time it is presented, and it expires five minutes after it is issued.
+  grants nothing else: it names one panel and one build — a board and a
+  version — it is spent the first time it is presented, and it expires five
+  minutes after it is issued.
   A client that has to retry asks for the manifest again, which it can,
   because that call carries its token.
 
@@ -1648,8 +1854,9 @@ The manifest answers `200` with:
 
 | Field | Meaning |
 | --- | --- |
-| `status` | `ok`, `up_to_date`, or `not_ready` |
+| `status` | `ok`, or `up_to_date` when nothing is waiting |
 | `version` | The build being offered |
+| `board` | The board it was built for |
 | `contract_version` | The revision of this document it speaks |
 | `size` | The image in bytes |
 | `md5` | Of the bytes Home Assistant holds, for the client's own check |
@@ -1662,14 +1869,25 @@ address is how a device ends up fetching from somewhere it cannot reach. A
 client joins it to the address it already uses, and refuses a path that is not
 on this route.
 
+`board` was added after version 9 shipped, with the second board. **A version
+does not name an image**: both boards are released together and carry the same
+number, so an image is a board *and* a version everywhere it is chosen, held or
+served. Home Assistant takes the board from the panel's profile and never from
+a request, and the `update` command still carries a version alone, because the
+command is already addressed to one panel. An integration from before the field
+sends none. It knows the 480 x 480 board and no other, so an absent `board`
+means `esp32-s3-4848s040`.
+
 It answers `403` when the token belongs to another account, `404` when no
-loaded panel has that ID, and `503` with `not_ready` when the image is no
-longer held — which is what an unrelated Home Assistant restart looks like
+loaded panel has that ID, `409` with `wrong_board` when the panel reports a
+board that does not agree with its profile, and `503` with `not_ready` when the
+image is no longer held — which is what an unrelated Home Assistant restart looks like
 from the device.
 
 The image route answers `200` with `application/octet-stream`, and `404` for a
 nonce that is spent, expired, or belongs to another panel. A panel whose entry
-has been unloaded — removed, or its token revoked — is refused here too.
+has been unloaded — removed, or its token revoked — is refused here too, and so
+is one whose reported board does not agree with its profile.
 
 Two things this cannot become:
 
@@ -1681,6 +1899,31 @@ Two things this cannot become:
   and revoked when the panel is removed, so an attacker holding the public
   binary cannot flash a panel with it.
 
+### The board a panel reports
+
+A panel's profile is settled once, when it is added: from its discovery record,
+from what a person chose on the pairing form, or from the fallback of an
+integration that did not know it. Its `board` is what the firmware knows about
+itself. Home Assistant offers, prepares and serves a firmware only while the two agree:
+
+| Board of the profile | The panel reports | Firmware |
+| --- | --- | --- |
+| `esp32-s3-4848s040` | the same, or nothing | its own builds |
+| `esp32-s3-4848s040` | another board | none |
+| any other board | the same | its own builds |
+| any other board | nothing, or another board | none |
+
+**Reporting nothing is agreement for the 480 x 480 board only.** Every firmware
+from before the field runs on that board and says nothing, so those panels are
+updated exactly as they were. No firmware for another board was ever published
+without the field, so a panel that was added as one and says nothing is really
+an older 480 x 480 panel.
+
+The rule is asked at every step rather than once: by the update entity when it
+decides what to offer, when Install is pressed, by the manifest, and by the
+image route. A panel that does not agree also gets a repair issue; see **The
+integration's side** under **Version compatibility**.
+
 ### What a client has to do to be updatable
 
 A client that cannot install a firmware simply ignores the `update` command,
@@ -1689,6 +1932,15 @@ and this endpoint is never called. A client that can must:
 - **verify the image before it is booted.** The digest Home Assistant serves
   is of the bytes it holds, so a transfer that went wrong is caught on the
   device rather than discovered on the wall;
+- **refuse a manifest that names another board**, before fetching anything. The
+  digest cannot catch this one: an image for the other board arrives intact,
+  boots, joins the Wi-Fi, reaches Home Assistant and is confirmed by the next
+  rule — with a black screen, because it drives a display that is not there,
+  and only a USB cable undoes it. A manifest with no `board` is for
+  `esp32-s3-4848s040`, because an integration that sends none knows no other:
+  that panel accepts it, and a client on any other board refuses it;
+- **say which board it runs on**, as `board` in every status report. A client
+  on any board but the 480 x 480 one is offered nothing until it has;
 - **keep the previous image until the new one has proved itself**, and prove
   it by more than starting. A build that boots and can never reach Home
   Assistant again is exactly the failure this mechanism exists to undo, and
@@ -1720,6 +1972,48 @@ nothing below 8, and the repair issue below is what sends its owner to the
 USB installer instead. This is the one case no code on either side can work
 around, and it is why the reported contract version rather than the release
 version decides.
+
+### The release index
+
+What Home Assistant reads to learn that a build exists: one file, `versions.json`,
+published beside the web installer and written by `tools/make-web-installer.py`.
+No client reads it. It is described here because integrations already
+installed do, and its shape is therefore as frozen as a payload's.
+
+```json
+{
+  "latest": "0.7.0",
+  "builds": [
+    {
+      "version": "0.7.0",
+      "contract_version": 9,
+      "manifest": "firmware/0.7.0/manifest.json",
+      "ota": {
+        "path": "firmware/0.7.0/media-controller-paired.ota.bin",
+        "size": 2012345,
+        "sha256": "…",
+        "md5": "…"
+      }
+    }
+  ],
+  "boards": {
+    "waveshare-s3-touch-lcd-4.3": {"latest": "0.7.0", "builds": ["…"]}
+  }
+}
+```
+
+- **the top level is the 480 x 480 board, `esp32-s3-4848s040`, and nothing
+  else.** Every integration released before `boards` existed reads `builds` and
+  offers what it finds to every ESP32 panel it has, so a build for any other
+  board must never appear there;
+- `boards` holds every other board, by its slug, each in the shape the top
+  level has. An older integration ignores the key;
+- a board is offered its own builds or none. One that is missing from the index,
+  or whose section cannot be read, has no update — it does not fall back to the
+  top level;
+- the file comes from a public page and is read as untrusted input. An entry
+  that cannot be read is dropped, and an unreadable section for one board
+  changes nothing for another.
 
 ## Version compatibility
 
@@ -1761,7 +2055,10 @@ compare, so the entity has nothing to say about it.
 way: the tablet and the paired ESP32 firmware both pair, both poll the config
 sensor and both report. Only the remedy differs, so the client profile picks
 the wording of the issue and nothing else — a tablet is rebuilt and copied to
-the device, an ESP32 is installed again from ESPHome Device Builder.
+the device, and an ESP32 is installed again over USB from the web installer.
+The ESP32-S3 panel may instead have been built from the ESPHome package, and
+its wording says what to do then; the ESP32-S3 panel 4.3" has no such build,
+and its wording does not mention one.
 
 A panel that has **never reported at all** is the case that matters in
 practice, because it is otherwise invisible: its battery, screen, page and
@@ -1773,6 +2070,25 @@ its own memory as the device's software version. A device that is merely off
 carries one; a device that cannot report never has. A grace period after the
 entry loads covers a panel that was paired moments ago or is still booting,
 and the issue clears itself the moment the panel reports.
+
+**A panel that was added as the wrong device type** gets a repair issue of its
+own, by the rule under **The board a panel reports**. It names the board the
+panel reports, the type it was added as, and the type to add it again as, since
+a profile cannot be changed on a panel that is already stored. Three cases lead
+to it:
+
+- the panel reports a board that is not the one of its profile. A tablet's
+  profile has no board, so for a panel stored as a tablet that is any board at
+  all: an ESP32 panel an older integration did not know;
+- the panel was added as a board other than the 480 x 480 one, has reported a
+  `version`, and reports no board;
+- the panel reports a board this integration has no profile for. The remedy
+  then starts with upgrading the integration.
+
+While it stands, the issue about the contract version is not raised for that
+panel. The remedy of that one is an install, and which image to install is
+exactly what is in doubt. It is judged from reports of the current run only, and
+clears when the panel reports a board that agrees or is removed.
 
 ### A client's side
 
@@ -1810,7 +2126,7 @@ compatibility matrix is the usual one:
 | Integration | Client | What happens |
 | --- | --- | --- |
 | 9 | 9 | Everything below works. |
-| 9 | 8 | The client ignores `theme` and never sends `diagnostics`. Its player keeps the colours it has in flash, and the seven diagnostic sensors stay unavailable. Home Assistant raises the repair issue for a client that is behind. |
+| 9 | 8 | The client ignores `theme` and never sends `diagnostics`. Its player keeps the colours it has in flash, and the sensors that read them stay unavailable. Home Assistant raises the repair issue for a client that is behind. |
 | 8 | 9 | The client is sent no `theme` and keeps the colours it stored; the integration ignores `diagnostics` it does not know. The client reports that Home Assistant is behind. |
 
 A T560 panel is unaffected in either direction. It never read `slots`, it has
@@ -1886,7 +2202,9 @@ written next to it:
 - **the config sensor.** It has no page of its own and is read every cycle
   whatever is showing, because it carries the room states and is the channel
   `commands` arrives through. A command that took a minute to arrive would read
-  as broken.
+  as broken. It is also why `player_playing` is in it: the screen timeout runs
+  on every page, and polling the player behind the others for that one fact is
+  what this section forbids.
 - **the panel status report.** It is a push, not a request for something to
   draw.
 - **one-shot cache fills** — the icon catalog and the card pictures. Each stops
@@ -1971,9 +2289,10 @@ Rules a client must follow:
 
 Media metadata, position, duration, volume, shuffle, and repeat are read from
 the Music Assistant `media_player` entity directly, not from this integration.
-Transport actions are ordinary `media_player.*` service calls. The integration
-exists only for what Music Assistant does not expose in a form a small client
-can consume.
+The one thing repeated here is whether it is playing, as `player_playing` in a
+panel's config sensor, for the reason given there. Transport actions are
+ordinary `media_player.*` service calls. The integration exists only for what
+Music Assistant does not expose in a form a small client can consume.
 
 ## Changing the contract
 
@@ -2009,6 +2328,10 @@ Tests that protect the contract:
   endpoint carries: what is a usable grid and what is dropped;
 - `tests/test_layout_backup.py` — the layout a panel stores here: that it is
   opaque, private to one panel, and bounded;
+- `tests/test_room_grid.py` — the ESP32 side of the same copy, by compiling the
+  grid component and running it: that the 480 x 480 panel's stored blob, answers
+  and backup have not moved by a byte, that a 4.3-inch panel keeps its two
+  arrangements apart, and that neither restores the other's;
 - `tests/test_icon_catalog.py` — the icon identifiers and the variants: that
   an identifier is a key and never a path, that a reordered catalog moves
   nothing, and that the pre-rendered variant is exactly the shape it claims;
@@ -2029,7 +2352,15 @@ Tests that protect the contract:
 - `tests/test_contract.py` — the rule that decides a panel is running a build
   older than the contract, including the never-reported case;
 - `tests/test_firmware_release.py` — which published build a panel is offered:
-  the release index read as untrusted input, the contract and version rules
-  that hold a build back, and what a download nonce permits;
-- `clients/t560/tests/test_power_button.py` — the tablet side of the settings
-  and of the display request.
+  the release index read as untrusted input, `boards` included, the contract
+  and version rules that hold a build back, and what a download nonce permits;
+- `tests/test_panel_firmware.py` — that two boards on one version number never
+  receive each other's release, image or nonce, what the manifest answers, that
+  a panel whose reported board does not agree with its profile is refused at
+  every step and named in a repair issue, and which entities a client without a
+  dimmable backlight is not given;
+- `tests/test_screen_off_while_playing.py` — the switch and what it shows before
+  anybody chooses, and that the config sensor is written when playback starts or
+  stops and not when anything else about the player moves;
+- `clients/t560/tests/test_power_button.py` — the tablet side of the settings,
+  of the display request, and of the timeout during playback.

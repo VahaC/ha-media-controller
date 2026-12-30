@@ -244,6 +244,10 @@ screen_off_seconds=30
 Set `screen_off_seconds=0` to keep the display on until the Power button is
 pressed. Other values are clamped to 5-3600 seconds.
 
+Whether that timeout also runs while music plays is the **Screen off while
+playing** switch on the panel's device in Home Assistant. It has no key here:
+until the tablet has read it from Home Assistant, the timeout runs.
+
 In `nano`, save with `Ctrl+O`, press `Enter`, and exit with `Ctrl+X`.
 
 ## 6. Pair the panel
@@ -369,19 +373,33 @@ Then verify, from the panel's device page in Home Assistant:
 auto screen off: 60s idle timer
 ```
 
-21. Changing **Update interval** changes how often the panel polls, with no
+21. Turning **Screen off while playing** off keeps the display on while music
+    plays, for longer than **Screen timeout**. After a pause it blanks once
+    the whole timeout has passed, and Power still blanks it during music.
+    Turned on again, the display blanks during music too. The handler log
+    records the change and then one line for the hold, not one per track:
+
+```text
+screen off while playing=False
+```
+
+```text
+idle 60.3s: screen off postponed while music is playing
+```
+
+22. Changing **Update interval** changes how often the panel polls, with no
     restart and no visible interruption.
-22. **Restart panel app** blanks and redraws the panel within a few seconds,
+23. **Restart panel app** blanks and redraws the panel within a few seconds,
     and the panel comes back on the same page. It must do this once and not
     repeat on the next poll.
-23. Switching the tablet off makes **Connected**, **Battery**, and **Screen**
+24. Switching the tablet off makes **Connected**, **Battery**, and **Screen**
     unavailable within three minutes.
-24. **Page** follows the navigation buttons on the tablet within a second, and
+25. **Page** follows the navigation buttons on the tablet within a second, and
     setting it in Home Assistant moves the panel to that page.
-25. **Uptime** holds still while the panel runs, and jumps to the present the
+26. **Uptime** holds still while the panel runs, and jumps to the present the
     moment **Restart panel app** is pressed. **Last report** advances at least
     once a minute.
-26. **Wi-Fi signal** shows a plausible negative value, and **Temperature** a
+27. **Wi-Fi signal** shows a plausible negative value, and **Temperature** a
     plausible one in degrees. Either may be unavailable if this tablet exposes
     no wireless interface or no thermal zone; check the tablet directly before
     treating that as a fault:
@@ -741,10 +759,10 @@ pkill -x t560-panel
 
 The watchdog starts it again within two seconds.
 
-Changing the screen timeout in Home Assistant needs no restart: the button
-handler notices it within half a second. Restart the handler only after
-editing the `config.ini` fallback on a tablet that is not reading Home
-Assistant:
+Changing the screen timeout or **Screen off while playing** in Home Assistant
+needs no restart: the button handler notices it within half a second. Restart
+the handler only after editing the `config.ini` fallback on a tablet that is
+not reading Home Assistant:
 
 ```sh
 pkill -f '[t]560-power-button.py'

@@ -1,13 +1,13 @@
 name: Web installer
 
 # Publishing the installer, which is a different question from validating the
-# firmware. `firmware.yml` builds the same image on every change and keeps it
-# as a workflow artifact; this one puts a *release* of it on a public HTTPS
+# firmware. `firmware.yml` builds the same images on every change and keeps them
+# as a workflow artifact; this one puts a *release* of them on a public HTTPS
 # page, because ESP Web Tools needs a secure context and a device on a house
 # network has none.
 #
 # It runs on a release tag, so the page only ever offers a build somebody
-# decided to release, and the binary lands under installer/firmware/<version>/
+# decided to release, and the binaries land under installer/firmware/<version>/
 # — a path that names the version rather than a fixed one whose contents
 # change underneath the people who linked to it.
 #
@@ -16,13 +16,20 @@ name: Web installer
 # section has never been used, and a workflow triggered on `firmware-v*` would
 # simply never have run.
 #
+# A tag ending in `-dev` is left out. It marks a pre-release of the integration
+# for testing, and publishing it here would offer an untested firmware to the
+# panels of every installation. The order of the two patterns matters: the
+# exclusion only works after the pattern it narrows. To publish such a build on
+# purpose, start this workflow by hand.
+#
 # It creates no release. Releases here are written by hand, one per version;
 # a workflow that made its own would be a second release for the same change.
-# The binary is published by the page instead. A deploy replaces the whole
-# site, so to keep a copy of an older image, attach it to its release once:
+# The binaries are published by the page instead. A deploy replaces the whole
+# site, which is also why one run always builds every board. To keep a copy of
+# an older image, attach it to its release once:
 #
 #     gh run download <run-id> -n web-installer -D site
-#     gh release upload <tag> site/firmware/*/media-controller-factory.factory.bin
+#     gh release upload <tag> $(find site/firmware -name '*.factory.bin')
 #
 # ---------------------------------------------------------------------------
 # ONE MANUAL STEP, ONCE. GitHub Pages has to be set to build from Actions:
@@ -35,6 +42,7 @@ on:
   push:
     tags:
       - "v*"
+      - "!v*-dev"
   workflow_dispatch:
 
 # Nothing by default; each job asks for what it needs.
@@ -64,7 +72,7 @@ jobs:
             ~/.platformio
             ~/.cache/pip
             ~/.esphome
-          key: esphome-factory-${{ hashFiles('firmware/requirements.txt', 'firmware/media-controller-factory.yaml') }}
+          key: esphome-factory-${{ hashFiles('firmware/requirements.txt', 'firmware/media-controller-factory*.yaml', 'firmware/boards/*.yaml') }}
           restore-keys: esphome-factory-
       - name: Install ESPHome
         # Pinned. See firmware/requirements.txt: the toolchain decides
@@ -73,12 +81,16 @@ jobs:
         # afterwards.
         run: pip install -r firmware/requirements.txt
       - name: Validate the factory firmware
-        run: esphome config firmware/media-controller-factory.yaml
-      - name: Compile the factory firmware
+        run: |
+          esphome config firmware/media-controller-factory.yaml
+          esphome config firmware/media-controller-factory-waveshare-4.3.yaml
+      - name: Compile the factory firmware for the 480x480 board
         run: esphome compile firmware/media-controller-factory.yaml
+      - name: Compile the factory firmware for the Waveshare 4.3-inch board
+        run: esphome compile firmware/media-controller-factory-waveshare-4.3.yaml
       - name: Assemble the installer, and refuse a personal image
         run: python tools/make-web-installer.py --build-dir firmware/.esphome/build
-      - name: Check every file the manifest names exists
+      - name: Check every file the manifests name exists
         run: python tools/check-installer-manifest.py
       - name: Package the site for Pages
         uses: actions/upload-pages-artifact@v5

@@ -1,6 +1,7 @@
 # Home Assistant Media Controller
 
-A Home Assistant custom integration and two touch panels for Music Assistant.
+A Home Assistant custom integration and touch panels for Music Assistant: two
+ESP32-S3 boards and a Samsung tablet.
 
 [![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=VahaC&repository=ha-media-controller&category=integration)
 
@@ -11,7 +12,7 @@ The panels render it. Both speak exactly the same
 Home Assistant changes on every screen without reflashing or redeploying
 anything.
 
-**Neither panel needs the ESPHome integration.** An ESP32 panel is installed
+**No panel needs the ESPHome integration.** An ESP32 panel is installed
 from a browser, paired with a six-digit code, and never appears in ESPHome at
 all; everything you see in Home Assistant comes from this integration. ESPHome
 builds the firmware, the way a compiler builds a program.
@@ -24,22 +25,35 @@ For the build story, photos, and setup walkthrough, see the write-up:
 | Component | Path | What it is |
 | --- | --- | --- |
 | Media Controller integration | [custom_components/media_controller/](custom_components/media_controller) | Custom integration, installed from the Home Assistant Marketplace. Queue and playlist sensors, the room registry, and every entity a panel owns. Required by every client. |
-| ESP32-S3 panel | [firmware/media-controller-paired.yaml](firmware/media-controller-paired.yaml) | ESPHome package for the 480x480 ST7701S + GT911 board sold as `ESP32-S3-4848S040`. Three LVGL screen styles, paired from Home Assistant with a six-digit code. No entity IDs and no token in the build; room controls, the home layout and the colours are chosen in the Home Assistant UI and changed without reflashing. |
-| ESP32-S3 web installer | [https://vahac.github.io/ha-media-controller/](https://vahac.github.io/ha-media-controller/) | The paired firmware as one finished image for every board, installed from a browser over USB. No ESPHome, no YAML, no `secrets.yaml`. Wi-Fi is typed into the same page and never leaves the machine. |
+| ESP32-S3 panel | [firmware/](firmware) | One firmware for two boards: the 480x480 one sold as `ESP32-S3-4848S040`, and the 800x480 Waveshare ESP32-S3-Touch-LCD-4.3. Three LVGL screen styles, paired from Home Assistant with a six-digit code. No entity IDs and no token in the build; room controls, the home layout and the colours are chosen in the Home Assistant UI and changed without reflashing. |
+| ESP32-S3 web installer | [https://vahac.github.io/ha-media-controller/](https://vahac.github.io/ha-media-controller/) | The same firmware as a finished image for each board, installed from a browser over USB. No ESPHome, no YAML, no `secrets.yaml`. Wi-Fi is typed into the same page and never leaves the machine. |
 | T560 panel | [clients/t560/](clients/t560) | Native GTK3 application for a Samsung Galaxy Tab E SM-T560 (ARMv7) running postmarketOS and Openbox. No browser, no WebKit. Two interface skins, chosen from Home Assistant. |
 
-Choose either panel, or run both against one Home Assistant.
+Choose any of them, or run several against one Home Assistant.
+
+The two ESP32 boards:
+
+| | ESP32-S3-4848S040 | Waveshare ESP32-S3-Touch-LCD-4.3 |
+| --- | --- | --- |
+| Screen | 4", 480x480 | 4.3", 800x480, landscape or portrait |
+| Room controls | up to 64, on an 8 x 8 grid | up to 60, arranged separately for landscape (10 x 6) and portrait (6 x 10) |
+| Backlight | dimmable | on or off |
+| Installed from | the web installer, or an ESPHome package | the web installer |
+
+How to tell them apart, and which version of the Waveshare board to buy:
+[Supported boards](docs/ESP32_PAIRED_CONTROLLER.md#supported-boards).
 
 The web installer is not a second firmware. It publishes the ESP32 firmware as
-a finished image with nothing personal compiled into it, so that installing a
-panel needs a browser and a cable rather than a toolchain. ESPHome still builds
-that image — in this repository's continuous integration, not on your machine.
+finished images, one per board, with nothing personal compiled into them, so
+that installing a panel needs a browser and a cable rather than a toolchain.
+ESPHome still builds those images — in this repository's continuous
+integration, not on your machine.
 
 A third component used to be here: `firmware/media-controller.yaml`, the
 classic ESP32 firmware, configured by flashing nine entity IDs and a long-lived
 token into a YAML file. It reached Home Assistant over the ESPHome native API,
 which is the dependency contract version 9 removed, so it went with it. The
-board is the same one: install the factory image over USB and it becomes a
+board is the 480x480 one: install its factory image over USB and it becomes a
 paired panel. See
 [Moving a classic device forward](docs/ESP32_PAIRED_CONTROLLER.md#moving-a-classic-device-forward).
 
@@ -47,7 +61,7 @@ paired panel. See
 
 | Document | Read it when |
 | --- | --- |
-| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Installing or configuring the Home Assistant side. Start here — both clients depend on it. |
+| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Installing or configuring the Home Assistant side. Start here — every client depends on it. |
 | [docs/ESP32_PAIRED_CONTROLLER.md](docs/ESP32_PAIRED_CONTROLLER.md) | Installing, configuring, or modifying the ESP32-S3 panel. Start here for a new build. |
 | [clients/t560/README.md](clients/t560/README.md) | Building, deploying, or modifying the tablet panel. |
 | [docs/CONTRACT.md](docs/CONTRACT.md) | Changing anything a client reads. This is the change-control surface. |
@@ -67,16 +81,19 @@ paired panel. See
 2. Set up a client. Each one becomes a **panel** device of its own, attached to
    the source from step 1:
    - ESP32-S3, from the browser — open <https://vahac.github.io/ha-media-controller/> in desktop Chrome or
-     Edge, plug the board into that computer with a USB cable, press Install,
-     and give it your Wi-Fi on the same page. Type the six digits it then shows
+     Edge, choose your board, plug it into that computer with a USB cable,
+     press **Connect and install**, and give it your Wi-Fi on the same page.
+     Type the six digits it then shows
      into Home Assistant. This is the shortest path and needs no ESPHome:
      [docs/ESP32_PAIRED_CONTROLLER.md](docs/ESP32_PAIRED_CONTROLLER.md).
      That is the only time the cable is needed: a paired panel is updated from
      **Settings → Updates** afterwards, authenticated by the token it was
      given when it paired.
-   - ESP32-S3, from an ESPHome package — the same firmware, for an
+     Before adding a 4.3-inch panel, make sure the integration is up to date:
+     [an older one stores it as the wrong device](docs/ESP32_PAIRED_CONTROLLER.md#update-the-integration-before-adding-a-43-inch-panel).
+   - ESP32-S3 480x480, from an ESPHome package — the same firmware, for an
      installation that already runs ESPHome:
-     [docs/ESP32_PAIRED_CONTROLLER.md](docs/ESP32_PAIRED_CONTROLLER.md).
+     [The ESPHome package path](docs/ESP32_PAIRED_CONTROLLER.md#the-esphome-package-path).
    - T560 tablet — [clients/t560/docs/BUILD_AND_INSTALL.md](clients/t560/docs/BUILD_AND_INSTALL.md).
 
 ## Updating
@@ -98,14 +115,18 @@ ESP32 panels then appear on the same page. The T560 tablet is updated over SSH:
 custom_components/media_controller/   Home Assistant integration
 firmware/media-controller-ui.yaml     ESPHome interface: display, LVGL, theme
 firmware/media-controller-paired.yaml Transport: REST, config from Home Assistant
-firmware/media-controller-factory.yaml The same firmware as one shipped image, with nothing personal in it
+firmware/media-controller-factory.yaml The same firmware as a shipped image, with nothing personal in it
+firmware/media-controller-factory-waveshare-4.3.yaml The same image for the 4.3-inch board
+firmware/boards/                      One file per board: its pins, display, touch, and widget layout
 firmware/assets/                      Image assets, fetched at compile time
-firmware/requirements.txt             The pinned ESPHome that builds the published image
+firmware/requirements.txt             The pinned ESPHome that builds the published images
 custom_components/media_controller/icons/  Card artwork the integration serves to panels
 components/media_controller_grid/     ESPHome external component: the paired room grid and its editor
 components/media_controller_provision/ ESPHome external component: the endpoint Home Assistant hands a panel its bootstrap over
+components/media_controller_push/     ESPHome external component: the endpoint Home Assistant pushes changes to
+components/st7701s/, components/mipi_rgb/ Forks of ESPHome's display drivers, one for each board
 installer/                            The web installer page, published to GitHub Pages
-tools/make-web-installer.py           Publishes both images and the release index the update entity reads
+tools/make-web-installer.py           Publishes the images of every board and the release index the update entity reads
 clients/t560/                         GTK3 tablet panel (C, Python helpers)
 docs/                                 Cross-component documentation
 tests/                                Integration transformation tests
@@ -115,9 +136,10 @@ tests/                                Integration transformation tests
 `components/` are frozen. Device configurations in the
 field name a firmware file and `firmware/assets/` by raw URL, the Marketplace
 installs the integration from its path, and a paired device pulls the external
-component from `components/` as an ESPHome Git source. `media-controller-ui.yaml` is
-frozen for a subtler reason: devices reach it through a relative `!include`
-from a file they do name, so renaming it breaks devices that never mention it.
+components from `components/` as an ESPHome Git source. `media-controller-ui.yaml`
+and `boards/` are frozen for a subtler reason: devices reach them through a
+relative `!include` from a file they do name, so renaming one breaks devices
+that never mention it.
 Moving any of them breaks installations that already exist. See
 [docs/MERGE.md](docs/MERGE.md).
 
@@ -135,13 +157,16 @@ panel-vX.Y.Z          clients/t560/**
 One `firmware-` tag covers the ESP32 firmware, the interface package it
 includes and the external components it loads, because they ship together and
 the components are pinned to `main`. Each entrypoint also carries its own
-`project.version`: `media_controller.esp32s3_paired` for the package build and
-`media_controller.esp32s3_factory` for the same firmware as a shipped image.
+`project.version`: `media_controller.esp32s3_paired` for the package build,
+`media_controller.esp32s3_factory` for the same firmware as the 480x480 board's
+shipped image, and `media_controller.esp32s3_factory_43` for the 4.3-inch
+board's. The version is the same in all three.
 
 Pushing a `vX.Y.Z` tag is also what publishes the web installer: it compiles
-the factory image, checks it carries no credentials, and deploys the page with
-that version's binary under a path naming it. It creates no release — releases
-here are written by hand. See
+the factory image of every board, checks that none carries credentials, and
+deploys the page with that version's binaries under a path naming it. A tag
+ending in `-dev` publishes nothing; the workflow can still be started by hand.
+It creates no release — releases here are written by hand. See
 [.github/workflows/installer.yml](.github/workflows/installer.yml).
 
 `version` in `custom_components/media_controller/manifest.json` is bumped only
@@ -158,8 +183,14 @@ python -m unittest discover -s tests -v                 # integration transforma
 python tools/make-icon-assets.py --check                # card artwork is in step with the catalog
 cd clients/t560 && make test                            # panel JSON parsing + helpers
 esphome config <your device YAML>                       # the package build
-esphome config firmware/media-controller-factory.yaml   # the shipped image
+esphome config firmware/media-controller-factory.yaml   # the shipped image, 480x480
+esphome config firmware/media-controller-factory-waveshare-4.3.yaml   # and 4.3-inch
 ```
+
+Most of `tests/test_room_grid.py` compiles the room grid component on your
+machine and skips itself without a C++ compiler and ArduinoJson. A local
+`esphome compile` leaves the library where the test looks for it; anywhere else,
+set `ARDUINOJSON` to the directory that holds `ArduinoJson.h`.
 
 `firmware/media-controller-paired.yaml` is a package rather than a complete
 device configuration — it deliberately takes Wi-Fi from whatever imports it —

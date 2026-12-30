@@ -9,7 +9,7 @@
 
   This is the T560 panel's clients/t560/data/editor.html, and it is meant to
   stay recognisably the same page: same board, same palette, same words. It
-  differs in exactly three ways, and all three are the device talking rather
+  differs in exactly four ways, and all four are the device talking rather
   than the page changing its mind:
 
   * the three writes are POST. ESPHome's ESP-IDF web server registers URI
@@ -20,7 +20,11 @@
     the request; the device reports the outcome on /api/entities instead;
   * the colour control appears only when the device says it draws one.
     `supports.colors` is false here: the room cards of this firmware are
-    drawn from the interface's own palette.
+    drawn from the interface's own palette;
+  * a panel whose screen is not square has an arrangement for each way it can
+    hang. The page edits the one on screen and says which that is, and the
+    device refuses it once the panel has been turned. A square panel names no
+    orientation, and none of this shows.
 -->
 
 <style>
@@ -52,6 +56,10 @@ header {
   background: var(--panel); position: sticky; top: 0; z-index: 5;
 }
 h1 { font-size: 17px; margin: 0; font-weight: 700; letter-spacing: .3px; }
+#orientation {
+  color: var(--accent); background: var(--accent-dark); font-size: 13px;
+  border-radius: 999px; padding: 4px 11px; white-space: nowrap;
+}
 .spacer { flex: 1 1 auto; }
 button, select {
   font: inherit; color: var(--text); background: #16273c;
@@ -65,7 +73,7 @@ button.danger { color: var(--danger); border-color: #59303c; }
 button:disabled { opacity: .45; cursor: default; }
 main { display: flex; gap: 16px; padding: 16px; align-items: flex-start; flex-wrap: wrap; }
 #board {
-  flex: 1 1 380px; max-width: 640px; min-width: 300px;
+  flex: 1 1 380px; max-width: var(--board-max, 640px); min-width: 300px;
   background: var(--panel); border: 1px solid var(--edge);
   border-radius: 14px; padding: 8px; touch-action: none; position: relative;
 }
@@ -87,7 +95,8 @@ main { display: flex; gap: 16px; padding: 16px; align-items: flex-start; flex-wr
 .card .kind { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .6px; }
 .card .swatch { position: absolute; top: 6px; left: 6px; width: 8px; height: 8px; border-radius: 4px; }
 .grip {
-  position: absolute; right: 0; bottom: 0; width: 22px; height: 22px;
+  position: absolute; right: 0; bottom: 0;
+  width: var(--grip, 22px); height: var(--grip, 22px);
   cursor: nwse-resize; touch-action: none;
 }
 .grip::after {
@@ -145,6 +154,10 @@ input[type=color] { padding: 2px; height: 40px; background: #16273c; border: 1px
   display: block; width: 88px; height: auto; border-radius: 5px;
   background: #0d1826;
 }
+/* The long side the same either way, so that turning the panel turns the
+   picture. */
+.skins[data-orientation="landscape"] img { width: 120px; }
+.skins[data-orientation="portrait"] img { width: 72px; }
 .skin-preview.current { border-color: var(--accent); color: var(--accent); }
 /* The card artwork picker. It copies the Home Assistant icon picker: one
    field on the Icon row that opens a searchable list, so the catalog reads
@@ -225,6 +238,9 @@ input[type=color] { padding: 2px; height: 40px; background: #16273c; border: 1px
   main { padding: 10px; gap: 10px; }
   header { padding: 10px 12px; }
   #board { max-width: none; }
+  /* No room beside the buttons, so it stands beside the message. */
+  #orientation { order: 1; }
+  #orientation:not([hidden]) ~ #status { order: 2; flex: 1 1 150px; }
 }
 /* Device card preview. Geometry follows the native renderer; values are
    placeholders because the editor API contains configuration, not live state. */
@@ -246,7 +262,7 @@ input[type=color] { padding: 2px; height: 40px; background: #16273c; border: 1px
 .card .fallback-art { width: var(--icon-size); height: var(--icon-size);
   max-height: 100%; color: #9ab2cf; }
 .card .reading { flex: 0 0 auto; color: #8fa9c7;
-  font-size: var(--state-size); margin-bottom: 4px; }
+  font-size: var(--state-size); margin-bottom: calc(4px * var(--unit, 1)); }
 .card .adjust { position: absolute; top: 6px; right: 6px; border: 1px solid #3b5678;
   border-radius: 14px; padding: 12px 10px; font-size: 12px; color: #8fa9c7; }
 .card.compact .reading { display: none; }
@@ -256,8 +272,9 @@ input[type=color] { padding: 2px; height: 40px; background: #16273c; border: 1px
 .card.reading-card .art-zone { display: none; }
 .card.reading-card .reading { flex: 1; display: flex; align-items: center;
   justify-content: center; margin: 0; font-size: var(--hero-size); color: white; }
-.card .forecast { display: none; width: 100%; color: #a9c3e0; font-size: 14px;
-  border-top: 1px solid #6fb3e855; padding-top: 8px; line-height: 1.6; }
+.card .forecast { display: none; width: 100%; color: #a9c3e0;
+  font-size: calc(14px * var(--unit, 1)); border-top: 1px solid #6fb3e855;
+  padding-top: calc(8px * var(--unit, 1)); line-height: 1.6; }
 .card.weather-card.large .forecast { display: block; }
 .card .swatch { z-index: 1; }
 #board[data-skin="cassette"] .card:not(.reading-card):not(.unknown) {
@@ -273,7 +290,9 @@ input[type=color] { padding: 2px; height: 40px; background: #16273c; border: 1px
 <body>
 <header>
   <h1>Room layout</h1>
+  <span id="orientation" hidden></span>
   <div class="spacer"></div>
+  <button id="follow" hidden></button>
   <button id="restore" class="danger" title="Replace this layout with the copy saved in Home Assistant">Restore</button>
   <button id="save" class="primary" disabled>Save</button>
   <div id="status">Loading…</div>
@@ -281,6 +300,7 @@ input[type=color] { padding: 2px; height: 40px; background: #16273c; border: 1px
 
 <main>
   <p class="hint" style="flex: 1 0 100%; margin: 0">Device layout preview. Values shown as -- are placeholders, not live readings. Drag cards to arrange them; preview controls do not operate devices.</p>
+  <p class="hint" id="orientation-hint" style="flex: 1 0 100%; margin: 0" hidden></p>
   <div id="board">
     <div id="cells"></div>
     <div id="cards"></div>
@@ -361,6 +381,10 @@ input[type=color] { padding: 2px; height: 40px; background: #16273c; border: 1px
 "use strict";
 
 var grid = { v: 1, cols: 8, rows: 8, cards: [] };
+/* The panel's own measures, in its pixels: a cell, the text on a card, and a
+   large value on a narrow and on a wide one. A device that says nothing has
+   these. */
+var device = { cell: 60, text: 16, value: 30, largeValue: 36 };
 var entities = [];
 /* The card artwork the Media Controller integration publishes, as
    {id, label} rows. It is the device's answer and never a list written down
@@ -385,6 +409,7 @@ var supports = { colors: true };
 var selected = -1;
 var armed = null;
 var dirty = false;
+var dragging = false;
 /* Display-name and icon edits staged in this page but not sent yet, keyed by
    registry identifier: {name?: string, icon?: string}. They belong to the
    registry element, which Home Assistant owns, so unlike moving a card they
@@ -403,6 +428,7 @@ var cellsEl = document.getElementById("cells");
 var cardsEl = document.getElementById("cards");
 var statusEl = document.getElementById("status");
 var saveEl = document.getElementById("save");
+var followEl = document.getElementById("follow");
 var fieldsEl = document.getElementById("fields");
 var noSelectionEl = document.getElementById("no-selection");
 
@@ -534,6 +560,10 @@ function entityFor(rid) {
 /* The board keeps the grid's own proportions, so a card is the same shape
    here as it is on the tablet. */
 function sizeBoard() {
+  /* No side longer than 640, so that a tall grid does not run off the
+     window. */
+  boardEl.style.setProperty("--board-max",
+    (16 + 624 * grid.cols / Math.max(grid.cols, grid.rows)) + "px");
   var width = boardEl.clientWidth - 16;
   var cell = width / grid.cols;
   boardEl.style.height = (cell * grid.rows + 16) + "px";
@@ -608,21 +638,28 @@ function renderCards() {
    Use device-space dimensions so browser resizing scales type and icons too. */
 function layoutPreview(node, card, size) {
   var esp = true;
-  var cell = esp ? 60 : 78;
-  var width = card.w * cell - 6, height = card.h * cell - 6;
+  var cell = esp ? device.cell : 78;
+  /* What the renderer calls px(): its lengths are for a cell of 60. */
+  var unit = esp ? cell / 60 : 1;
+  var width = card.w * cell - 6 * unit, height = card.h * cell - 6 * unit;
   var scale = (card.w * size.w - 3) / width;
   var face = node.querySelector(".face");
   node.style.setProperty("--face-w", width + "px");
   node.style.setProperty("--face-h", height + "px");
-  node.style.setProperty("--radius", ((card.w >= 2 ? 18 : 12) * scale) + "px");
-  node.style.setProperty("--pad", (esp ? 5 : Math.max(5, Math.min(18, width * .09))) + "px");
-  node.style.setProperty("--name-size", (esp ? 16 : Math.max(11, Math.min(23, height / 6.4))) + "px");
-  node.style.setProperty("--state-size", (esp ? 16 : Math.max(9, Math.min(13, height / 11))) + "px");
-  node.style.setProperty("--hero-size", (esp ? (width >= 174 ? 36 : 30) : Math.max(20, Math.min(64, width / 4, height / 3))) + "px");
+  node.style.setProperty("--unit", unit);
+  node.style.setProperty("--radius", ((card.w >= 2 ? 18 : 12) * unit * scale) + "px");
+  node.style.setProperty("--pad", (esp ? 5 * unit : Math.max(5, Math.min(18, width * .09))) + "px");
+  node.style.setProperty("--name-size", (esp ? device.text : Math.max(11, Math.min(23, height / 6.4))) + "px");
+  node.style.setProperty("--state-size", (esp ? device.text : Math.max(9, Math.min(13, height / 11))) + "px");
+  node.style.setProperty("--hero-size", (esp ? (card.w >= 3 ? device.largeValue : device.value) : Math.max(20, Math.min(64, width / 4, height / 3))) + "px");
   node.style.setProperty("--icon-size", (esp ? 40 : (height >= 150 && width >= 100 ? 62 : 34)) + "px");
+  /* Ten columns on a phone are 33 px each, where a whole grip would leave
+     nothing of a one-cell card to drag it by. */
+  node.style.setProperty("--grip",
+    (grid.orientation ? Math.min(22, size.w / 2) : 22) + "px");
   face.style.transform = "scale(" + scale + "," + ((card.h * size.h - 3) / height) + ")";
   var reading = node.classList.contains("reading-card");
-  node.classList.toggle("compact", height < 108);
+  node.classList.toggle("compact", height < 108 * unit);
   node.classList.toggle("icon-only", esp && (card.w < 2 || card.h < 2) && !reading);
   node.classList.toggle("large", card.w >= 3 && card.h >= 3);
   var adjust = node.querySelector(".adjust");
@@ -728,6 +765,7 @@ function startDrag(event, index, resizing) {
   var fromY = event.clientY;
   var node = cardsEl.children[index];
   var moved = false;
+  dragging = true;
 
   function move(moveEvent) {
     var dx = Math.round((moveEvent.clientX - fromX) / size.w);
@@ -759,6 +797,7 @@ function startDrag(event, index, resizing) {
   }
 
   function up() {
+    dragging = false;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", up);
@@ -1330,9 +1369,65 @@ function flushPendingCards() {
   return chain;
 }
 
+/* Which way the panel hangs now, asked of the panel; empty on a square one. */
+function panelOrientation() {
+  if (!grid.orientation) { return Promise.resolve(""); }
+  return fetch("/api/layout").then(function (r) { return r.json(); })
+    .then(function (body) { return body.orientation || ""; });
+}
+
+/* The panel was turned under this page. What is on the page belongs to the
+   other orientation, and stays here until the panel is turned back or the
+   person gives it up. */
+function turnedMessage(now) {
+  followEl.hidden = false;
+  followEl.textContent = "Discard and load " + now;
+  return "The panel is in " + now + " now, and this is its " +
+         grid.orientation + " arrangement. Turn it back to save your " +
+         "changes, or load the " + now + " one.";
+}
+
+followEl.addEventListener("click", function () {
+  pendingCards = {};
+  loadEntities().then(loadLayout).then(function () {
+    markDirty(false);
+    say("This is the " + grid.orientation + " arrangement.");
+  }).catch(function (error) { say(String(error.message || error), "error"); });
+});
+
+/* Somebody coming back to this page may have turned the panel meanwhile. With
+   nothing to lose the page simply follows it. */
+function followPanel() {
+  if (!grid.orientation || document.hidden) { return; }
+  panelOrientation().then(function (now) {
+    if (now === grid.orientation) {
+      if (!followEl.hidden) {
+        followEl.hidden = true;
+        say("The panel is in " + now + " again, and Save works.");
+      }
+      return;
+    }
+    if (dirty || dragging) { say(turnedMessage(now), "error"); return; }
+    return loadLayout().then(function () {
+      say("The panel was turned. This is its " + grid.orientation +
+          " arrangement.");
+    });
+  }).catch(function () { /* Save asks again, and says so if it fails. */ });
+}
+window.addEventListener("focus", followPanel);
+document.addEventListener("visibilitychange", followPanel);
+
 document.getElementById("save").addEventListener("click", function () {
   say("Saving…");
-  flushPendingCards().then(function () {
+  /* Asked first because the names and icons go before the layout, and half a
+     save is worse than none. The device decides again when it gets the
+     layout. */
+  panelOrientation().then(function (now) {
+    if (now !== (grid.orientation || "")) {
+      throw new Error(turnedMessage(now));
+    }
+    return flushPendingCards();
+  }).then(function () {
     pendingCards = {};
     return fetch("/api/layout", {
       method: "POST",
@@ -1340,11 +1435,18 @@ document.getElementById("save").addEventListener("click", function () {
       body: JSON.stringify(grid)
     }).then(function (response) {
       return response.json().then(function (body) {
+        if (response.status === 409 && grid.orientation) {
+          return panelOrientation().then(function (now) {
+            throw new Error(now === grid.orientation ? body.error
+                                                     : turnedMessage(now));
+          });
+        }
         if (!response.ok) { throw new Error(body.error || "Save failed"); }
         return body;
       });
     });
   }).then(function (body) {
+    followEl.hidden = true;
     markDirty(false);
     renderCards();
     /* "Sent" and not "stored". The device posts the copy and does not wait
@@ -1389,8 +1491,10 @@ function awaitRestore(attempts) {
 }
 
 document.getElementById("restore").addEventListener("click", function () {
-  if (!window.confirm("Replace this layout with the copy saved in Home " +
-                      "Assistant?")) { return; }
+  if (!window.confirm((grid.orientation
+        ? "Replace both the landscape and the portrait arrangement"
+        : "Replace this layout") +
+      " with the copy saved in Home Assistant?")) { return; }
   say("Restoring…");
   fetch("/api/layout/restore", {
     method: "POST",
@@ -1422,6 +1526,7 @@ document.getElementById("restore").addEventListener("click", function () {
 function renderSkinPreviews(current) {
   var box = document.getElementById("skin-previews");
   box.textContent = "";
+  box.dataset.orientation = grid.orientation || "";
   skinNames.forEach(function (name) {
     var tile = document.createElement("button");
     tile.className = "skin-preview";
@@ -1429,7 +1534,8 @@ function renderSkinPreviews(current) {
     tile.title = name;
 
     var image = document.createElement("img");
-    image.src = "/skins/" + encodeURIComponent(name) + ".png";
+    image.src = "/skins/" + encodeURIComponent(name) +
+                (grid.orientation ? "-" + grid.orientation : "") + ".png";
     image.alt = "";
     /* A skin this build draws but carries no picture for. The name alone is
        still a usable choice; a broken image would not be. */
@@ -1531,11 +1637,31 @@ function loadLayout() {
         rows: body.rows || 8,
         cards: body.cards || []
       };
+      if (body.orientation) { grid.orientation = body.orientation; }
       selected = -1;
+      renderOrientation();
       drawCells();
       sizeBoard();
       renderCards();
     });
+}
+
+/* Which arrangement this is, and the skins as they look in it. */
+function renderOrientation() {
+  var badge = document.getElementById("orientation");
+  var hint = document.getElementById("orientation-hint");
+  followEl.hidden = true;
+  badge.hidden = hint.hidden = !grid.orientation;
+  if (!grid.orientation) { return; }
+  badge.textContent = (grid.orientation === "portrait" ? "Portrait"
+                                                       : "Landscape") +
+                      ", " + grid.cols + " x " + grid.rows;
+  hint.textContent = "This panel keeps one arrangement for landscape and " +
+    "one for portrait. This page edits the one on its screen; turn the " +
+    "panel to edit the other. A card's name and icon are the same in both.";
+  if (skinNames.length) {
+    renderSkinPreviews(document.getElementById("skin").value);
+  }
 }
 
 function loadEntities() {
@@ -1549,6 +1675,13 @@ function loadEntities() {
          value stands. */
       var limits = body.limits || {};
       if (limits.name > 0) { nameLimit = limits.name; }
+      var measures = body.grid || {};
+      if (measures.cell > 0) { device.cell = measures.cell; }
+      if (measures.text > 0) { device.text = measures.text; }
+      if (measures.value > 0) { device.value = measures.value; }
+      if (measures.large_value > 0) {
+        device.largeValue = measures.large_value;
+      }
       var says = body.supports || {};
       supports.colors = says.colors !== false;
       /* Hidden rather than disabled: a control that cannot do anything

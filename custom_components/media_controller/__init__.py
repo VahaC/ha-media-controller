@@ -179,13 +179,17 @@ def _async_controller_entities(
     runtime; both share this object instead. It is seeded from the entity
     registry, which outlives an unloaded controller, and is then kept current
     by the controller's own sensors as they are added.
+
+    It outlives a reload of the controller too. The panels hold it and are not
+    reloaded with it, so a new one would leave them on the player the source
+    had before it was moved to another.
     """
     shared: dict[str, ControllerEntities] = hass.data[DOMAIN][
         DATA_CONTROLLER_ENTITIES
     ]
     player_entity = _configured_value(controller_entry, CONF_PLAYER_ENTITY) or ""
     if (existing := shared.get(controller_entry.entry_id)) is not None:
-        existing.player_entity = player_entity
+        existing.async_set_player_entity(player_entity)
         return existing
 
     entities = ControllerEntities(player_entity)
@@ -542,6 +546,7 @@ async def _async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         state,
         entry.data.get(CONF_USER_ID, ""),
         entry.entry_id,
+        profile.board,
     )
 
     @callback
@@ -557,12 +562,7 @@ async def _async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if profile.update_kind != UPDATE_KIND_FIRMWARE:
             return False
         index = async_firmware_index(hass)
-        return (
-            index.offer(
-                state.status.app_version, state.status.contract_version
-            )
-            is not None
-        )
+        return index.offer(profile.board, state.status) is not None
 
     @callback
     def _async_presence_tick(_now: Any) -> None:
@@ -649,6 +649,7 @@ PANEL_OWN_ENTITIES: tuple[tuple[str, str], ...] = (
     ("binary_sensor", "connected"),
     ("binary_sensor", "charging"),
     ("switch", "screen"),
+    ("switch", "screen_off_while_playing"),
     ("button", "restart"),
     ("select", "page"),
     ("select", "player_skin"),
@@ -656,15 +657,18 @@ PANEL_OWN_ENTITIES: tuple[tuple[str, str], ...] = (
     ("number", "poll_interval"),
     ("number", "playlist_poll_interval"),
     ("number", "screen_off"),
-    ("number", "screen_brightness"),
     ("update", "firmware"),
 )
 
-# The theme entities, for a profile that has a theme, and the diagnostic
-# sensors, for one that reports them. They are kept apart from the list above
-# because both are per-profile: a panel that has neither must not be left with
-# nineteen rows it will never fill, and one that has them must not have them
-# deleted as orphans.
+# The brightness number, for a profile whose backlight can be dimmed, the
+# theme entities, for one that has a theme, and the diagnostic sensors, for
+# one that reports them. They are kept apart from the list above because all
+# three are per-profile: a panel that has none must not be left with rows it
+# will never fill, and one that has them must not have them deleted as
+# orphans.
+PANEL_DIMMER_ENTITIES: tuple[tuple[str, str], ...] = (
+    ("number", "screen_brightness"),
+)
 PANEL_THEME_ENTITIES: tuple[tuple[str, str], ...] = (
     *(("text", key) for key in THEME_COLOR_DEFAULTS),
     *(("number", key) for key in THEME_OPACITY_DEFAULTS),
@@ -694,6 +698,8 @@ def _panel_own_entities(
 ) -> set[tuple[str, str]]:
     """Return the registry keys of the entities this panel owns itself."""
     keys = list(PANEL_OWN_ENTITIES)
+    if profile.can_dim:
+        keys.extend(PANEL_DIMMER_ENTITIES)
     if profile.has_theme:
         keys.extend(PANEL_THEME_ENTITIES)
     if profile.reports_diagnostics:
@@ -707,6 +713,9 @@ def _panel_own_entities(
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Revoke a deleted panel's token so it cannot be used again."""
     if not is_panel_entry(entry):
+        hass.data.get(DOMAIN, {}).get(DATA_CONTROLLER_ENTITIES, {}).pop(
+            entry.entry_id, None
+        )
         return
     # A repair issue outlives an unload on purpose, so a restart does not make
     # it flicker. Removing the panel is the one event that really ends it.
@@ -736,5 +745,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         async_unregister_panel(hass, runtime.panel_id)
     await runtime.async_shutdown()
     hass.data[DOMAIN][DATA_RUNTIMES].pop(entry.entry_id, None)
-    hass.data[DOMAIN][DATA_CONTROLLER_ENTITIES].pop(entry.entry_id, None)
     return True

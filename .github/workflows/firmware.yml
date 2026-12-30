@@ -44,9 +44,10 @@ jobs:
         # wrapper that added them back would be validating something nobody
         # runs.
         #
-        # The factory entrypoint needs no wrapper: it is a complete device
+        # The factory entrypoints need no wrapper: each is a complete device
         # configuration on purpose, because it is the thing that gets built
-        # and published.
+        # and published. There is one per board; the wrapper covers only the
+        # 480x480 one, which is the only board with a package build.
         #
         # grid_component_source and asset_base_url are overridden to the
         # checkout. Their defaults are this repository on main, which is right
@@ -72,6 +73,7 @@ jobs:
             > firmware/.ci-paired.yaml
           esphome config firmware/.ci-paired.yaml
           esphome config firmware/media-controller-factory.yaml
+          esphome config firmware/media-controller-factory-waveshare-4.3.yaml
 
       - name: Check no shipped firmware carries the ESPHome native API
         # Contract version 9 removed it, and removing it is the whole point of
@@ -83,12 +85,15 @@ jobs:
         # up in an integration it is supposed to have left.
         #
         # An owner of a package build may still opt in, in their own device
-        # YAML. That is theirs and is not checked here; these two files are
-        # what every panel installed from the web installer runs.
+        # YAML. That is theirs and is not checked here; these files are what
+        # every panel installed from the web installer runs.
         run: |
           status=0
           for config in firmware/media-controller-paired.yaml \
-                        firmware/media-controller-factory.yaml; do
+                        firmware/media-controller-ui.yaml \
+                        firmware/media-controller-factory.yaml \
+                        firmware/media-controller-factory-waveshare-4.3.yaml \
+                        firmware/boards/*.yaml; do
             if grep -nE '^api:' "$config"; then
               echo "::error file=$config::A shipped firmware must not declare api:; see \"THERE IS NO ESPHome NATIVE API\" in firmware/media-controller-paired.yaml."
               status=1
@@ -107,29 +112,41 @@ jobs:
         # homeassistant.service directly, or an entity ID that creeps back
         # into a substitution, would end that quietly. Catch it here rather
         # than on the bench. See the header of media-controller-ui.yaml.
+        #
+        # The board files it includes are held to the same rule: they are pins
+        # and geometry, and everything in them is behind the same seam.
         run: |
-          ui=firmware/media-controller-ui.yaml
           status=0
 
-          if grep -n 'homeassistant\.' "$ui"; then
-            echo "::error file=$ui::The interface package must not call Home Assistant directly; add a cmd_ script to the transport half instead."
-            status=1
-          fi
+          for file in firmware/media-controller-ui.yaml firmware/boards/*.yaml; do
+            if grep -n 'homeassistant\.' "$file"; then
+              echo "::error file=$file::The interface package and its board files must not call Home Assistant directly; add a cmd_ script to the transport half instead."
+              status=1
+            fi
+          done
 
-          # asset_base_url is the only one the interface is allowed to expect
-          # from whichever firmware includes it. ha_url used to be the second;
-          # it is gone because the paired firmware learns its address at
-          # runtime and the factory image has none at all, so an interface
-          # that named one could not be built into that image.
-          if grep -o '\${[a-z_0-9]*}' "$ui" | sort -u \
-              | grep -vE '^\$\{asset_base_url\}$'; then
-            echo "::error file=$ui::The interface package may only use the asset_base_url substitution."
-            status=1
-          fi
+          # What each may expect from whichever firmware includes it. The
+          # interface needs to know where its images are and which board file
+          # to read. A board file may need the images too, and the place its
+          # own display driver is fetched from. Nothing else: ha_url used to be
+          # here and is gone, because the paired firmware learns its address at
+          # runtime and the factory images have none at all, so an interface
+          # that named one could not be built into them.
+          allow() {
+            if grep -oE '\$\{[A-Za-z_0-9]+\}' "$2" | sort -u \
+                | grep -vE "^\\$\{($1)\}\$"; then
+              echo "::error file=$2::Only these substitutions may be used here: $1"
+              status=1
+            fi
+          }
+          allow 'asset_base_url|board' firmware/media-controller-ui.yaml
+          for file in firmware/boards/*.yaml; do
+            allow 'asset_base_url|board|grid_component_source' "$file"
+          done
 
           exit $status
 
-      - name: Check the shipped image stays universal
+      - name: Check the shipped images stay universal
         # These read firmware/, components/ and installer/ rather than
         # custom_components/, so they belong to this workflow's path filter
         # and not to the integration's. They are the cheap half of the rule
@@ -152,7 +169,7 @@ jobs:
             ~/.platformio
             ~/.cache/pip
             ~/.esphome
-          key: esphome-factory-${{ hashFiles('firmware/requirements.txt', 'firmware/media-controller-factory.yaml') }}
+          key: esphome-factory-${{ hashFiles('firmware/requirements.txt', 'firmware/media-controller-factory*.yaml', 'firmware/boards/*.yaml') }}
           restore-keys: esphome-factory-
       - name: Install ESPHome
         # Pinned. See firmware/requirements.txt: the toolchain decides
@@ -160,15 +177,29 @@ jobs:
         # update back, and an application OTA cannot replace a bootloader
         # afterwards.
         run: pip install -r firmware/requirements.txt
-      - name: Compile the factory firmware
+      - name: Compile the factory firmware for the 480x480 board
         run: esphome compile firmware/media-controller-factory.yaml
+      - name: Compile the factory firmware for the Waveshare 4.3-inch board
+        run: esphome compile firmware/media-controller-factory-waveshare-4.3.yaml
+      - name: Run the room grid component on this machine
+        # Most of this module compiles the component and drives it, and skips
+        # itself without ArduinoJson, which is why the integration workflow
+        # runs so little of it. The compile above has just fetched the
+        # library. A skip passes, so a library that has moved has to fail here
+        # instead.
+        env:
+          ARDUINOJSON: ${{ github.workspace }}/firmware/.esphome/build/media-controller/managed_components/bblanchon__arduinojson/src
+        run: |
+          test -f "$ARDUINOJSON/ArduinoJson.h"
+          python -m unittest tests.test_room_grid -v
       - name: Assemble the installer, and refuse a personal image
         # This is where the "no credentials in an artifact" rule is actually
-        # enforced: the script reads the merged image and fails the build if
+        # enforced: the script reads each merged image and fails the build if
         # anything installation-specific is inside it, before it is ever
-        # published. See tools/make-web-installer.py.
+        # published. It also refuses a missing board, and an image that was
+        # built for another one. See tools/make-web-installer.py.
         run: python tools/make-web-installer.py --build-dir firmware/.esphome/build
-      - name: Check every file the manifest names exists
+      - name: Check every file the manifests name exists
         run: python tools/check-installer-manifest.py
       - name: Upload the installer site
         uses: actions/upload-artifact@v7

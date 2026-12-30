@@ -157,6 +157,16 @@ FALLBACK_TEMP_STEP = 0.5
 # once and made vague enough to cover both.
 UPDATE_KIND_TABLET = "tablet"
 UPDATE_KIND_FIRMWARE = "firmware"
+# The wording for a firmware client nobody can have built themselves, so its
+# issue must not send anybody to ESPHome. See `ClientProfile.issue_kind`.
+ISSUE_KIND_INSTALLER = "installer"
+
+# The boards the published firmware is built for, by the slug the release
+# index, the firmware manifest and the image itself all use. A profile and a
+# board are different facts: a profile is what a client can draw, and a board
+# is which image it can boot.
+BOARD_ESP32_S3_4848S040 = "esp32-s3-4848s040"
+BOARD_WAVESHARE_43 = "waveshare-s3-touch-lcd-4.3"
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,11 +188,19 @@ class ClientProfile:
     rotations: tuple[int, ...] = ()
     # What kind of update a stale build of this client needs; see the
     # constants above. Every panel is checked the same way — they pair, poll
-    # and report alike — so this picks the wording of the repair issue and
-    # nothing else. A new panel profile needs the matching
-    # `panel_contract_outdated_<update_kind>` and
-    # `panel_never_reported_<update_kind>` translations.
+    # and report alike — so this picks the wording of the repair issue, through
+    # `issue_kind` below, and whether there is a firmware update entity.
     update_kind: str = UPDATE_KIND_FIRMWARE
+    # Which board's published firmware this client runs, and "" for one that
+    # runs none. Two boards publish the same version numbers, so this is the
+    # half of an image's identity a version cannot carry: everything that
+    # offers, holds or serves an image asks for it by board and version.
+    board: str = ""
+    # Whether somebody can have built this client from the ESPHome package.
+    # Such a build carries its own Wi-Fi password and is updated the way it
+    # was made, so its owner is told so; a client that exists only as a
+    # published image must not be, because the instructions lead nowhere.
+    esphome_package: bool = False
     # How many registry elements this client accepts in total, across every
     # group. Zero means it has no registry at all and reads `slots` instead.
     #
@@ -200,6 +218,14 @@ class ClientProfile:
     # diagnostic sensors are not created at all, rather than created and left
     # unavailable for the life of the installation.
     reports_diagnostics: bool = False
+    # Whether the backlight has levels rather than only on and off. False
+    # means there is no brightness number at all, for the same reason.
+    can_dim: bool = True
+    # What this client does on its own when its screen timeout runs out while
+    # music plays: True turns the display off, False keeps it on. It is what
+    # the *Screen off while playing* switch shows until somebody uses it, and
+    # it is never sent, so changing it here changes no panel.
+    screen_off_while_playing: bool = False
     # Whether this client serves the push routes, and therefore whether Home
     # Assistant watches its two states in order to post them. False for the
     # tablet, which has no such routes and never will: it is an app on a
@@ -219,6 +245,18 @@ class ClientProfile:
     def has_registry(self) -> bool:
         """Return whether this client reads a registry of room entities."""
         return self.entity_limit > 0
+
+    @property
+    def issue_kind(self) -> str:
+        """Return which wording of the repair issue names this one's remedy.
+
+        A new panel profile needs the matching
+        `panel_contract_outdated_<issue_kind>` and
+        `panel_never_reported_<issue_kind>` translations.
+        """
+        if self.update_kind == UPDATE_KIND_FIRMWARE and not self.esphome_package:
+            return ISSUE_KIND_INSTALLER
+        return self.update_kind
 
     def knows_skin(self, skin: str) -> bool:
         """Return whether this client draws the named layout."""
@@ -265,6 +303,7 @@ T560 = ClientProfile(
     skins=(SKIN_MODERN, SKIN_CASSETTE),
     update_kind=UPDATE_KIND_TABLET,
     entity_limit=100,
+    screen_off_while_playing=True,
     controls=(
         CONTROL_TOGGLE,
         CONTROL_BRIGHTNESS,
@@ -304,9 +343,11 @@ ESP32_S3_PANEL = ClientProfile(
     name="ESP32-S3 panel",
     skins=(SKIN_CLASSIC, SKIN_MINIMAL_RING, SKIN_COVER_CARD),
     update_kind=UPDATE_KIND_FIRMWARE,
+    board=BOARD_ESP32_S3_4848S040,
+    esphome_package=True,
     entity_limit=64,
     # Both are what contract version 9 moved off the ESPHome native API and
-    # into this contract. This is the only client that has either.
+    # into this contract. Only the ESP32 clients have either.
     has_theme=True,
     reports_diagnostics=True,
     accepts_push=True,
@@ -320,14 +361,46 @@ ESP32_S3_PANEL = ClientProfile(
     ),
 )
 
+# The Waveshare ESP32-S3-Touch-LCD-4.3 running the same firmware, so it draws
+# the same things with the same gestures; what differs is the hardware. The
+# limit is the number of cells in its room grid, 10 x 6 or 6 x 10 with the
+# display turned. The backlight hangs off an I/O expander that only switches
+# it. It is installed from the web installer and there is no ESPHome package
+# for it.
+ESP32_S3_PANEL_43 = ClientProfile(
+    slug="esp32_s3_panel_43",
+    rotations=ESP32_S3_PANEL.rotations,
+    name='ESP32-S3 panel 4.3"',
+    skins=ESP32_S3_PANEL.skins,
+    update_kind=UPDATE_KIND_FIRMWARE,
+    board=BOARD_WAVESHARE_43,
+    entity_limit=60,
+    has_theme=True,
+    reports_diagnostics=True,
+    can_dim=False,
+    accepts_push=True,
+    controls=ESP32_S3_PANEL.controls,
+)
+
 # Every client device is a panel entry with a registry, and only panels are
 # offered in the panel flow. The source is in PROFILES so that a slug read
 # back from storage still resolves, and out of PANEL_PROFILES because it is
-# not a device anybody adds.
-PANEL_PROFILES: tuple[ClientProfile, ...] = (T560, ESP32_S3_PANEL)
+# not a device anybody adds. The first panel is what an unknown slug falls
+# back to, so a new one goes at the end.
+PANEL_PROFILES: tuple[ClientProfile, ...] = (
+    T560,
+    ESP32_S3_PANEL,
+    ESP32_S3_PANEL_43,
+)
 PROFILES: dict[str, ClientProfile] = {
-    profile.slug: profile for profile in (SOURCE, T560, ESP32_S3_PANEL)
+    profile.slug: profile for profile in (SOURCE, *PANEL_PROFILES)
 }
+
+# Every board an image is published for, which is every section of the release
+# index this integration has a use for.
+FIRMWARE_BOARDS: tuple[str, ...] = tuple(
+    profile.board for profile in PANEL_PROFILES if profile.board
+)
 
 
 def panel_profile(slug: str | None) -> ClientProfile:
@@ -343,6 +416,10 @@ def panel_profile(slug: str | None) -> ClientProfile:
 # MAC address and nothing else does. That makes the prefix the whole rule, and
 # it only has to hold for a panel that arrived without a profile record —
 # everything discovered over mDNS carries one.
+#
+# It cannot tell the two ESP32 boards apart, and a MAC address never will. The
+# answer is the older board, and it is only ever the default of a question the
+# pairing form still asks.
 T560_ID_PREFIX = "t560_"
 
 
@@ -351,6 +428,14 @@ def profile_from_panel_id(panel_id: str) -> ClientProfile:
     if panel_id.strip().lower().startswith(T560_ID_PREFIX):
         return T560
     return ESP32_S3_PANEL
+
+
+def profile_for_board(board: str) -> ClientProfile | None:
+    """Return the panel profile that runs a board's firmware, if one does."""
+    for profile in PANEL_PROFILES:
+        if board and profile.board == board:
+            return profile
+    return None
 
 
 def order_controls(controls: Iterable[str]) -> tuple[str, ...]:

@@ -26,6 +26,14 @@ const size_t ICON_COUNT = sizeof(ICON_NAMES) / sizeof(ICON_NAMES[0]);
  * places. */
 static const uint8_t DEFAULT_CARD_SPAN = 2;
 
+/* What the two arrangements are called, to the editor and in messages. */
+static const char *const ORIENTATION_NAMES[ORIENTATIONS] = {"landscape", "portrait"};
+
+/* Where each arrangement is stored. The first is the only one a square panel
+ * has, and the name it has always had. */
+static const char *const ARRANGEMENT_KEYS[ORIENTATIONS] = {"media_controller_room_grid",
+                                                           "media_controller_room_grid_portrait"};
+
 /* What a layout document may cost. A card is well under a hundred bytes, and
  * the backup endpoint refuses anything over sixteen kilobytes, so this is the
  * same ceiling seen from this end: it stops a body being accumulated
@@ -499,8 +507,21 @@ static void serialize_to(JsonDocument &doc, std::string *out) { serializeJson(do
 // ------------------------------------------------------------------- setup
 
 void MediaControllerGrid::setup() {
-  this->pref_ = global_preferences->make_preference<LayoutBlob>(fnv1_hash("media_controller_room_grid"));
-  this->load_from_flash_();
+  bool complete = true;
+  for (uint8_t i = 0; i < (this->has_portrait_ ? ORIENTATIONS : 1); i++) {
+    const Orientation which = static_cast<Orientation>(i);
+    this->arrangements_[which].pref =
+        global_preferences->make_preference<LayoutBlob>(fnv1_hash(ARRANGEMENT_KEYS[which]));
+    complete = this->load_from_flash_(which) && complete;
+  }
+  if (this->has_portrait_) {
+    this->known_pref_ =
+        global_preferences->make_preference<KnownBlob>(fnv1_hash("media_controller_room_grid_known"));
+    /* An arrangement that could not be read has to be filled again, and what
+     * is remembered as placed would be left out of it. */
+    if (complete)
+      this->load_known_();
+  }
 
   this->base_->set_port(this->port_);
   /* Without auth on purpose. See the header: the API is narrow enough that
@@ -535,6 +556,7 @@ void MediaControllerGrid::dump_config() {
   std::string url = this->editor_url();
   if (url.empty())
     url = "http://<device>/";
+  const Arrangement &shown = this->arrangements_[this->active_];
   ESP_LOGCONFIG(TAG,
                 "Room grid:\n"
                 "  Editor: %s (port %u)\n"
@@ -543,13 +565,19 @@ void MediaControllerGrid::dump_config() {
                 "  Skins: %u, of which %u carry a preview\n"
                 "  Card artwork: %u in flash as a fallback, %u downloadable, "
                 "up to %u held at %ux%u",
-                url.c_str(), this->port_, GRID_COLUMNS, GRID_ROWS, GRID_CELL_PX,
-                static_cast<unsigned>(this->cards_.size()),
+                url.c_str(), this->port_, shown.size.columns, shown.size.rows, this->cell_,
+                static_cast<unsigned>(shown.cards.size()),
                 static_cast<unsigned>(this->skins_.size()),
                 static_cast<unsigned>(this->previews_.size()),
                 static_cast<unsigned>(ICON_COUNT),
                 static_cast<unsigned>(this->catalog_.size()),
                 static_cast<unsigned>(ICON_CACHE_LIMIT), ICON_PIXELS, ICON_PIXELS);
+  if (this->has_portrait_) {
+    const Arrangement &other = this->arrangements_[this->active_ == PORTRAIT ? LANDSCAPE : PORTRAIT];
+    ESP_LOGCONFIG(TAG, "  On screen: %s; the other arrangement is %ux%u with %u card(s)",
+                  ORIENTATION_NAMES[this->active_], other.size.columns, other.size.rows,
+                  static_cast<unsigned>(other.cards.size()));
+  }
   ESP_LOGCONFIG(TAG, "  The editor has no password. Do not forward this port through a router.");
 }
 
@@ -716,6 +744,11 @@ bool MediaControllerGrid::ingest_entities(const std::string &attributes) {
       }
     }
   }
+  /* An empty registry is what this starts from, so the last element removed
+   * while the panel was off does not look like a change. Its cards are still
+   * in flash. */
+  if (this->has_portrait_ && parsed.empty() && !this->known_.empty())
+    changed = true;
   if (!changed)
     return false;
 
@@ -749,11 +782,15 @@ bool MediaControllerGrid::ingest_entities(const std::string &attributes) {
   }
   ESP_LOGD(TAG, "The registry now carries %u element(s)", static_cast<unsigned>(this->entries_.size()));
 
+  if (this->has_portrait_) {
+    this->follow_registry_();
+    return true;
+  }
   /* A device that has never been given a layout gets one the moment it is
    * given a registry, so that the room page is useful without a second,
    * undiscoverable step in a browser. */
-  if (this->cards_.empty() && !this->entries_.empty()) {
-    this->adopt_(this->default_layout_(), false);
+  if (this->cards().empty() && !this->entries_.empty()) {
+    this->adopt_(LANDSCAPE, this->default_layout_(), false);
     return true;
   }
   /* The registry decides which picture each card wants, so a registry that
@@ -936,7 +973,7 @@ void MediaControllerGrid::refresh_icon_pins() {
   for (auto &icon : this->icons_)
     icon->pinned = false;
   const uint32_t now = millis();
-  for (const auto &card : this->cards_) {
+  for (const auto &card : this->cards()) {
     const Entry *entry = nullptr;
     for (const auto &candidate : this->entries_) {
       if (candidate.rid == card.rid) {
@@ -979,7 +1016,7 @@ std::string MediaControllerGrid::next_wanted_icon() {
   };
 
   /* What the room page is drawing comes first, always. */
-  for (const auto &card : this->cards_) {
+  for (const auto &card : this->cards()) {
     const Entry *entry = nullptr;
     for (const auto &candidate : this->entries_) {
       if (candidate.rid == card.rid) {
@@ -1010,7 +1047,7 @@ bool MediaControllerGrid::icon_downloaded(const std::string &id, const std::stri
    * drawing this identifier from the cache needs no rebuild either: it is
    * only the ones still on the fallback that have something to gain. */
   bool wanted_by_card = false;
-  for (const auto &card : this->cards_) {
+  for (const auto &card : this->cards()) {
     const Entry *entry = nullptr;
     for (const auto &candidate : this->entries_) {
       if (candidate.rid == card.rid) {
@@ -1114,17 +1151,17 @@ void MediaControllerGrid::card_write_finished(bool ok, const std::string &messag
 
 // -------------------------------------------------------------- the layout
 
-bool MediaControllerGrid::can_place_(const std::vector<Card> &placed, const Card &card) {
+bool MediaControllerGrid::can_place_(const std::vector<Card> &placed, const Card &card, const GridSize &grid) {
   if (card.w() == 0 || card.h() == 0)
     return false;
-  if (card.x() >= GRID_COLUMNS || card.y() >= GRID_ROWS)
+  if (card.x() >= grid.columns || card.y() >= grid.rows)
     return false;
   /* Written as a subtraction against the bound rather than an addition, so
    * that a width large enough to wrap cannot pass: both operands are already
    * bounded by the checks above. */
-  if (card.w() > GRID_COLUMNS - card.x())
+  if (card.w() > grid.columns - card.x())
     return false;
-  if (card.h() > GRID_ROWS - card.y())
+  if (card.h() > grid.rows - card.y())
     return false;
 
   for (const auto &other : placed) {
@@ -1136,13 +1173,29 @@ bool MediaControllerGrid::can_place_(const std::vector<Card> &placed, const Card
   return true;
 }
 
+bool MediaControllerGrid::find_place_(const std::vector<Card> &placed, const GridSize &grid, Card *card) {
+  const uint8_t spans[] = {DEFAULT_CARD_SPAN, 1};
+  for (const uint8_t span : spans) {
+    card->span = static_cast<uint8_t>((span << 4) | span);
+    for (uint8_t y = 0; y < grid.rows; y++) {
+      for (uint8_t x = 0; x < grid.columns; x++) {
+        card->cell = static_cast<uint8_t>((x << 4) | y);
+        if (can_place_(placed, *card, grid))
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
 std::vector<Card> MediaControllerGrid::default_layout_() const {
+  const GridSize &grid = this->arrangements_[LANDSCAPE].size;
   std::vector<Card> cards;
   uint8_t x = 0;
   uint8_t y = 0;
 
   for (const auto &entry : this->entries_) {
-    if (y + DEFAULT_CARD_SPAN > GRID_ROWS)
+    if (y + DEFAULT_CARD_SPAN > grid.rows)
       break;
     Card card{};
     card.rid = entry.rid;
@@ -1151,7 +1204,7 @@ std::vector<Card> MediaControllerGrid::default_layout_() const {
     cards.push_back(card);
 
     x = static_cast<uint8_t>(x + DEFAULT_CARD_SPAN);
-    if (x + DEFAULT_CARD_SPAN > GRID_COLUMNS) {
+    if (x + DEFAULT_CARD_SPAN > grid.columns) {
       x = 0;
       y = static_cast<uint8_t>(y + DEFAULT_CARD_SPAN);
     }
@@ -1159,67 +1212,142 @@ std::vector<Card> MediaControllerGrid::default_layout_() const {
   return cards;
 }
 
-bool MediaControllerGrid::parse_layout_(const std::string &document, std::vector<Card> *out,
-                                        uint16_t *dropped, std::string *error) const {
+bool MediaControllerGrid::set_portrait(bool portrait) {
+  const Orientation which = portrait && this->has_portrait_ ? PORTRAIT : LANDSCAPE;
+  if (which == this->active_)
+    return false;
+  {
+    LockGuard guard{this->lock_};
+    this->active_ = which;
+  }
+  ESP_LOGD(TAG, "The %s arrangement is on screen, with %u card(s)", ORIENTATION_NAMES[which],
+           static_cast<unsigned>(this->cards().size()));
+  /* The tile a finger may have been on is about to be deleted, and a deleted
+   * tile does not report that it was let go of. */
+  this->release_card();
+  this->refresh_icon_pins();
+  /* Not installed yet at boot, where the page is built once anyway. */
+  if (this->redraw_)
+    this->redraw_();
+  return true;
+}
+
+void MediaControllerGrid::drop_gone_(std::vector<Card> *cards) const {
+  std::vector<Card> kept;
+  for (const auto &card : *cards) {
+    if (this->entry(card.rid) != nullptr)
+      kept.push_back(card);
+  }
+  *cards = std::move(kept);
+}
+
+void MediaControllerGrid::follow_registry_() {
+  for (uint8_t i = 0; i < ORIENTATIONS; i++) {
+    const Orientation which = static_cast<Orientation>(i);
+    const Arrangement &arrangement = this->arrangements_[which];
+    std::vector<Card> cards = arrangement.cards;
+    this->drop_gone_(&cards);
+    bool changed = cards.size() != arrangement.cards.size();
+
+    for (const auto &entry : this->entries_) {
+      /* Seen before. If it has no card here, that is because somebody took it
+       * off the page, and it is not this function's to put back. */
+      bool settled = false;
+      for (const uint32_t rid : this->known_)
+        settled = settled || rid == entry.rid;
+      for (const auto &card : cards)
+        settled = settled || card.rid == entry.rid;
+      if (settled)
+        continue;
+      Card card{};
+      card.rid = entry.rid;
+      if (!find_place_(cards, arrangement.size, &card)) {
+        ESP_LOGW(TAG, "The %s arrangement is full; %s has no card there", ORIENTATION_NAMES[which],
+                 entry.entity.c_str());
+        continue;
+      }
+      cards.push_back(card);
+      changed = true;
+    }
+    if (changed)
+      this->store_(which, std::move(cards));
+  }
+
+  std::vector<uint32_t> known;
+  for (const auto &entry : this->entries_)
+    known.push_back(entry.rid);
+  if (known != this->known_) {
+    this->known_ = std::move(known);
+    this->save_known_();
+  }
+  /* Not backed up, because nobody asked for any of it. A panel that was wiped
+   * has just filled itself with default cards, and the copy in Home Assistant
+   * is still the arrangement its owner made. */
+  this->refresh_icon_pins();
+}
+
+void MediaControllerGrid::read_cards_(JsonObject source, Orientation which, ParsedLayout *out) const {
+  std::vector<Card> &cards = out->cards[which];
+  JsonArray cards_payload = source["cards"].as<JsonArray>();
+  for (JsonObject element : cards_payload) {
+    if (cards.size() >= MAX_CARDS) {
+      out->dropped++;
+      continue;
+    }
+    uint32_t rid = 0;
+    if (!parse_rid(element["rid"].as<const char *>(), &rid)) {
+      out->dropped++;
+      continue;
+    }
+    const int x = element["x"] | -1;
+    const int y = element["y"] | -1;
+    const int w = element["w"] | -1;
+    const int h = element["h"] | -1;
+    if (x < 0 || y < 0 || w < 1 || h < 1 || x > 15 || y > 15 || w > 15 || h > 15) {
+      out->dropped++;
+      continue;
+    }
+
+    Card card{};
+    card.rid = rid;
+    card.cell = static_cast<uint8_t>((x << 4) | y);
+    card.span = static_cast<uint8_t>((w << 4) | h);
+    if (!this->has_portrait_)
+      card.icon = icon_from_name(element["icon"].as<const char *>());
+    /* A card that does not fit, or that lands on one already placed, is
+     * dropped rather than moved. Where it should go instead is a question
+     * only the person editing the grid can answer, and quietly relocating
+     * it would hide the fact that the document was wrong. */
+    if (!can_place_(cards, card, this->arrangements_[which].size)) {
+      out->dropped++;
+      continue;
+    }
+    cards.push_back(card);
+  }
+}
+
+/* Runs `read` on a document of the version this build writes, and says what is
+ * wrong with any other. `read` may refuse it too, by filling `error`. */
+static bool with_document(const std::string &document, std::string *error,
+                          const std::function<void(JsonObject)> &read) {
   if (document.empty()) {
     *error = "The layout document is empty.";
     return false;
   }
 
-  bool version_ok = false;
   int version_seen = 0;
-  uint16_t lost = 0;
-  std::vector<Card> cards;
-
-  const bool read = json::parse_json(document, [&](JsonObject root) -> bool {
+  const bool parsed = json::parse_json(document, [&](JsonObject root) -> bool {
     version_seen = root["v"] | 0;
-    if (version_seen != LAYOUT_VERSION)
-      return true;
-    version_ok = true;
-
-    JsonArray cards_payload = root["cards"].as<JsonArray>();
-    for (JsonObject element : cards_payload) {
-      if (cards.size() >= MAX_CARDS) {
-        lost++;
-        continue;
-      }
-      uint32_t rid = 0;
-      if (!parse_rid(element["rid"].as<const char *>(), &rid)) {
-        lost++;
-        continue;
-      }
-      const int x = element["x"] | -1;
-      const int y = element["y"] | -1;
-      const int w = element["w"] | -1;
-      const int h = element["h"] | -1;
-      if (x < 0 || y < 0 || w < 1 || h < 1 || x > 15 || y > 15 || w > 15 || h > 15) {
-        lost++;
-        continue;
-      }
-
-      Card card{};
-      card.rid = rid;
-      card.cell = static_cast<uint8_t>((x << 4) | y);
-      card.span = static_cast<uint8_t>((w << 4) | h);
-      card.icon = icon_from_name(element["icon"].as<const char *>());
-      /* A card that does not fit, or that lands on one already placed, is
-       * dropped rather than moved. Where it should go instead is a question
-       * only the person editing the grid can answer, and quietly relocating
-       * it would hide the fact that the document was wrong. */
-      if (!can_place_(cards, card)) {
-        lost++;
-        continue;
-      }
-      cards.push_back(card);
-    }
+    if (version_seen == LAYOUT_VERSION)
+      read(root);
     return true;
   });
 
-  if (!read) {
+  if (!parsed) {
     *error = "The layout is not a JSON object.";
     return false;
   }
-  if (!version_ok) {
+  if (version_seen != LAYOUT_VERSION) {
     /* Refused rather than guessed at: reading a format this build does not
      * know would move somebody's cards without telling them. */
     char buffer[96];
@@ -1228,25 +1356,55 @@ bool MediaControllerGrid::parse_layout_(const std::string &document, std::vector
     *error = buffer;
     return false;
   }
-
-  *dropped = lost;
-  *out = std::move(cards);
-  return true;
+  return error->empty();
 }
 
-std::string MediaControllerGrid::layout_json() const {
-#ifdef USE_PSRAM
-  json::SpiRamAllocator allocator;
-  JsonDocument doc(&allocator);
-#else
-  JsonDocument doc;
-#endif
-  JsonObject root = doc.to<JsonObject>();
-  root["v"] = LAYOUT_VERSION;
-  root["cols"] = GRID_COLUMNS;
-  root["rows"] = GRID_ROWS;
-  JsonArray cards = root["cards"].to<JsonArray>();
-  for (const auto &card : this->cards_) {
+bool MediaControllerGrid::parse_layout_(const std::string &document, Orientation which, ParsedLayout *out,
+                                        std::string *error) const {
+  return with_document(document, error, [&](JsonObject root) {
+    const char *orientation = root["orientation"].as<const char *>();
+    out->orientation = orientation != nullptr ? orientation : "";
+    this->read_cards_(root, which, out);
+  });
+}
+
+bool MediaControllerGrid::parse_backup_(const std::string &document, ParsedLayout *out,
+                                        std::string *error) const {
+  /* The grid a document names has to be this panel's. A copy is kept per
+   * panel, so one from another board means that this one once ran the other
+   * board's firmware, and its cards would land wherever they happened to
+   * fit. */
+  const auto read = [&](JsonObject source, Orientation which) {
+    const GridSize &grid = this->arrangements_[which].size;
+    const int columns = source["cols"] | static_cast<int>(grid.columns);
+    const int rows = source["rows"] | static_cast<int>(grid.rows);
+    if (columns != grid.columns || rows != grid.rows) {
+      char buffer[96];
+      snprintf(buffer, sizeof(buffer), "The copy is of a %dx%d grid and this panel has %ux%u.", columns, rows,
+               grid.columns, grid.rows);
+      *error = buffer;
+      return;
+    }
+    this->read_cards_(source, which, out);
+  };
+
+  return with_document(document, error, [&](JsonObject root) {
+    read(root, LANDSCAPE);
+    if (!this->has_portrait_ || !error->empty())
+      return;
+    JsonObject portrait = root["portrait"].as<JsonObject>();
+    if (portrait.isNull()) {
+      *error = "The copy has no portrait arrangement.";
+      return;
+    }
+    read(portrait, PORTRAIT);
+  });
+}
+
+void MediaControllerGrid::write_arrangement_(JsonObject target, Orientation which) const {
+  const Arrangement &arrangement = this->arrangements_[which];
+  JsonArray cards = target["cards"].to<JsonArray>();
+  for (const auto &card : arrangement.cards) {
     JsonObject item = cards.add<JsonObject>();
     item["x"] = card.x();
     item["y"] = card.y();
@@ -1259,67 +1417,138 @@ std::string MediaControllerGrid::layout_json() const {
     if (card.icon > 0 && card.icon <= ICON_COUNT)
       item["icon"] = ICON_NAMES[card.icon - 1];
   }
+}
+
+std::string MediaControllerGrid::layout_json() const {
+#ifdef USE_PSRAM
+  json::SpiRamAllocator allocator;
+  JsonDocument doc(&allocator);
+#else
+  JsonDocument doc;
+#endif
+  JsonObject root = doc.to<JsonObject>();
+  root["v"] = LAYOUT_VERSION;
+  root["cols"] = this->arrangements_[this->active_].size.columns;
+  root["rows"] = this->arrangements_[this->active_].size.rows;
+  /* Read out so that it can be sent back: see handle_save_layout_. */
+  if (this->has_portrait_)
+    root["orientation"] = ORIENTATION_NAMES[this->active_];
+  this->write_arrangement_(root, this->active_);
 
   std::string out;
   serialize_to(doc, &out);
   return out;
 }
 
-void MediaControllerGrid::adopt_(std::vector<Card> &&cards, bool backup) {
+std::string MediaControllerGrid::backup_json() const {
+#ifdef USE_PSRAM
+  json::SpiRamAllocator allocator;
+  JsonDocument doc(&allocator);
+#else
+  JsonDocument doc;
+#endif
+  JsonObject root = doc.to<JsonObject>();
+  root["v"] = LAYOUT_VERSION;
+  root["cols"] = this->arrangements_[LANDSCAPE].size.columns;
+  root["rows"] = this->arrangements_[LANDSCAPE].size.rows;
+  this->write_arrangement_(root, LANDSCAPE);
+  if (this->has_portrait_) {
+    JsonObject portrait = root["portrait"].to<JsonObject>();
+    portrait["cols"] = this->arrangements_[PORTRAIT].size.columns;
+    portrait["rows"] = this->arrangements_[PORTRAIT].size.rows;
+    this->write_arrangement_(portrait, PORTRAIT);
+  }
+
+  std::string out;
+  serialize_to(doc, &out);
+  return out;
+}
+
+void MediaControllerGrid::store_(Orientation which, std::vector<Card> &&cards) {
   {
     LockGuard guard{this->lock_};
-    this->cards_ = std::move(cards);
+    this->arrangements_[which].cards = std::move(cards);
   }
+  this->save_to_flash_(which);
+}
+
+void MediaControllerGrid::adopt_(Orientation which, std::vector<Card> &&cards, bool backup) {
+  this->store_(which, std::move(cards));
   /* Which pictures are in use has just changed, and a picture in use may
    * never be evicted from under the widget drawing it. */
   this->refresh_icon_pins();
-  this->save_to_flash_();
   if (backup && this->backup_) {
     /* The copy in Home Assistant is what makes a wiped device recover its own
      * arrangement, and it is never allowed to fail a save: a layout that is
      * on the device is saved, whatever Home Assistant did. */
-    this->backup_(this->layout_json());
+    this->backup_(this->backup_json());
   }
-  if (this->redraw_)
+  /* Nothing on screen moved if the panel was turned while this was on its way
+   * from the editor. */
+  if (which == this->active_ && this->redraw_)
     this->redraw_();
 }
 
-void MediaControllerGrid::save_to_flash_() {
+void MediaControllerGrid::save_to_flash_(Orientation which) {
+  Arrangement &arrangement = this->arrangements_[which];
   LayoutBlob blob{};
   blob.version = BLOB_VERSION;
-  blob.columns = GRID_COLUMNS;
-  blob.rows = GRID_ROWS;
-  blob.count = static_cast<uint8_t>(this->cards_.size());
-  for (size_t i = 0; i < this->cards_.size(); i++)
-    blob.cards[i] = this->cards_[i];
+  blob.columns = arrangement.size.columns;
+  blob.rows = arrangement.size.rows;
+  blob.count = static_cast<uint8_t>(arrangement.cards.size());
+  for (size_t i = 0; i < arrangement.cards.size(); i++)
+    blob.cards[i] = arrangement.cards[i];
 
-  if (!this->pref_.save(&blob)) {
+  if (!arrangement.pref.save(&blob)) {
     ESP_LOGW(TAG, "Could not write the layout to flash");
     return;
   }
   ESP_LOGD(TAG, "Wrote %u card(s) to flash", blob.count);
 }
 
-void MediaControllerGrid::load_from_flash_() {
+/* Returns whether there was a layout for this grid to read. */
+bool MediaControllerGrid::load_from_flash_(Orientation which) {
+  Arrangement &arrangement = this->arrangements_[which];
   LayoutBlob blob{};
-  if (!this->pref_.load(&blob))
-    return;
-  if (blob.version != BLOB_VERSION || blob.columns != GRID_COLUMNS || blob.rows != GRID_ROWS) {
+  if (!arrangement.pref.load(&blob))
+    return false;
+  if (blob.version != BLOB_VERSION || blob.columns != arrangement.size.columns ||
+      blob.rows != arrangement.size.rows) {
     /* Laid out for a different build. Rather than reshape it silently, leave
      * the device with no layout: it draws the default one from the registry,
      * and the copy in Home Assistant is one button away. */
     ESP_LOGW(TAG, "The stored layout is for a %ux%u grid of format %u; ignoring it", blob.columns, blob.rows,
              blob.version);
-    return;
+    return false;
   }
 
   const uint8_t count = blob.count <= MAX_CARDS ? blob.count : MAX_CARDS;
   LockGuard guard{this->lock_};
   for (uint8_t i = 0; i < count; i++) {
-    if (can_place_(this->cards_, blob.cards[i]))
-      this->cards_.push_back(blob.cards[i]);
+    if (can_place_(arrangement.cards, blob.cards[i], arrangement.size))
+      arrangement.cards.push_back(blob.cards[i]);
   }
-  ESP_LOGD(TAG, "Read %u card(s) from flash", static_cast<unsigned>(this->cards_.size()));
+  ESP_LOGD(TAG, "Read %u card(s) from flash", static_cast<unsigned>(arrangement.cards.size()));
+  return true;
+}
+
+void MediaControllerGrid::save_known_() {
+  KnownBlob blob{};
+  blob.version = BLOB_VERSION;
+  for (const uint32_t rid : this->known_) {
+    if (blob.count < MAX_CARDS)
+      blob.rids[blob.count++] = rid;
+  }
+  if (!this->known_pref_.save(&blob))
+    ESP_LOGW(TAG, "Could not write the placed elements to flash");
+}
+
+void MediaControllerGrid::load_known_() {
+  KnownBlob blob{};
+  if (!this->known_pref_.load(&blob) || blob.version != BLOB_VERSION)
+    return;
+  for (uint8_t i = 0; i < blob.count && i < MAX_CARDS; i++)
+    this->known_.push_back(blob.rids[i]);
 }
 
 void MediaControllerGrid::restore_finished(bool ok, const std::string &document,
@@ -1332,10 +1561,9 @@ void MediaControllerGrid::restore_finished(bool ok, const std::string &document,
     return;
   }
 
-  std::vector<Card> cards;
-  uint16_t dropped = 0;
+  ParsedLayout parsed;
   std::string error;
-  if (!this->parse_layout_(document, &cards, &dropped, &error)) {
+  if (!this->parse_backup_(document, &parsed, &error)) {
     LockGuard guard{this->lock_};
     this->restore_state_ = RESTORE_FAILED;
     this->restore_message_ = error;
@@ -1347,16 +1575,26 @@ void MediaControllerGrid::restore_finished(bool ok, const std::string &document,
     LockGuard guard{this->lock_};
     this->restore_state_ = RESTORE_OK;
     this->restore_message_.clear();
-    if (dropped > 0) {
+    if (parsed.dropped > 0) {
       char buffer[80];
-      snprintf(buffer, sizeof(buffer), "Dropped %u card(s) that did not fit this grid.", dropped);
+      snprintf(buffer, sizeof(buffer), "Dropped %u card(s) that did not fit this grid.", parsed.dropped);
       this->restore_message_ = buffer;
     }
   }
   /* Not backed up again: this document *is* what Home Assistant holds, and
    * writing it straight back would be a round trip for no change. */
-  this->adopt_(std::move(cards), false);
-  ESP_LOGI(TAG, "Restored %u card(s) from Home Assistant", static_cast<unsigned>(this->cards_.size()));
+  if (this->has_portrait_) {
+    /* The copy may be older than an element's removal. Before the first poll
+     * there is no registry to ask, and that poll then asks this itself. */
+    if (!this->entries_.empty()) {
+      this->drop_gone_(&parsed.cards[LANDSCAPE]);
+      this->drop_gone_(&parsed.cards[PORTRAIT]);
+    }
+    const Orientation hidden = this->active_ == PORTRAIT ? LANDSCAPE : PORTRAIT;
+    this->store_(hidden, std::move(parsed.cards[hidden]));
+  }
+  this->adopt_(this->active_, std::move(parsed.cards[this->active_]), false);
+  ESP_LOGI(TAG, "Restored %u card(s) from Home Assistant", static_cast<unsigned>(this->cards().size()));
 }
 
 // ---------------------------------------------------------- state routing
@@ -1551,7 +1789,7 @@ std::string MediaControllerGrid::forecast_request() const {
     if (entry.domain != DOMAIN_WEATHER || count >= 2)
       continue;
     bool drawn = false;
-    for (const auto &card : this->cards_) {
+    for (const auto &card : this->cards()) {
       if (card.rid == entry.rid) {
         drawn = true;
         break;
@@ -1673,10 +1911,10 @@ enum Route : uint8_t {
  * of an element this device is already drawing, and every value in it is
  * checked here and again by the integration that owns the registry.
  *
- * The T560 panel spells the three writes PUT and DELETE. Here they are POST,
- * because ESPHome's ESP-IDF web server registers URI handlers for GET, POST
- * and OPTIONS only: a PUT never reaches a handler at all. Same eight
- * questions, same bodies, the verbs the platform can carry. */
+ * The T560 panel spells three of the four writes PUT and DELETE. Here all of
+ * them are POST, because ESPHome's ESP-IDF web server registers URI handlers
+ * for GET, POST and OPTIONS only: a PUT never reaches a handler at all. Same
+ * ten questions, same bodies, the verbs the platform can carry. */
 Route route_of(http_method method, const char *url) {
   if (method == HTTP_GET) {
     if (strcmp(url, "/") == 0)
@@ -1807,9 +2045,9 @@ void MediaControllerGrid::handle_skin_preview_(AsyncWebServerRequest *request, c
     return;
   }
 
-  const std::string skin = tail.substr(0, tail.size() - suffix);
+  const std::string name = tail.substr(0, tail.size() - suffix);
   for (const auto &preview : this->previews_) {
-    if (preview.skin != skin)
+    if (preview.name != name)
       continue;
     auto *response = request->beginResponse(200, "image/png", preview.data, preview.size);
     /* Linked into flash, so it changes only when the device is installed
@@ -2090,9 +2328,21 @@ void MediaControllerGrid::handle_entities_(AsyncWebServerRequest *request) {
     JsonObject limits = root["limits"].to<JsonObject>();
     limits["name"] = MAX_CARD_NAME_CHARS;
 
+    /* The grid on screen. What follows the first two is sent only where it is
+     * not what the 480x480 panel has, so its absence means that panel's. */
     JsonObject grid = root["grid"].to<JsonObject>();
-    grid["cols"] = GRID_COLUMNS;
-    grid["rows"] = GRID_ROWS;
+    grid["cols"] = this->arrangements_[this->active_].size.columns;
+    grid["rows"] = this->arrangements_[this->active_].size.rows;
+    if (this->has_portrait_)
+      grid["orientation"] = ORIENTATION_NAMES[this->active_];
+    if (this->cell_ != DEFAULT_CELL_PX)
+      grid["cell"] = this->cell_;
+    if (this->text_px_ != DEFAULT_TEXT_PX || this->value_px_ != DEFAULT_VALUE_PX ||
+        this->large_value_px_ != DEFAULT_LARGE_VALUE_PX) {
+      grid["text"] = this->text_px_;
+      grid["value"] = this->value_px_;
+      grid["large_value"] = this->large_value_px_;
+    }
 
     /* What this client can and cannot do, so that the editor offers no
      * control the device would ignore. Colours are absent because the room
@@ -2139,20 +2389,42 @@ void MediaControllerGrid::handle_get_layout_(AsyncWebServerRequest *request) {
 }
 
 void MediaControllerGrid::handle_save_layout_(AsyncWebServerRequest *request) {
-  std::vector<Card> cards;
-  uint16_t dropped = 0;
+  /* The arrangement this request is about is settled here, once. The panel can
+   * be turned at any moment, including between this answer and the main loop
+   * getting round to the write below. */
+  Orientation which;
+  {
+    LockGuard guard{this->lock_};
+    which = this->active_;
+  }
+  ParsedLayout parsed;
   std::string error;
 
-  if (!this->parse_layout_(this->body_, &cards, &dropped, &error)) {
+  if (!this->parse_layout_(this->body_, which, &parsed, &error)) {
     send_error_(request, 400, error);
+    return;
+  }
+  if (this->has_portrait_ && parsed.orientation != ORIENTATION_NAMES[which]) {
+    /* The page was opened before the panel was turned, and its cards belong to
+     * the other arrangement. The document says which it was read from; it is
+     * refused rather than filed under the other one, because the page is
+     * showing somebody a panel that is not there any more. */
+    if (parsed.orientation.empty()) {
+      send_error_(request, 400, "This panel has a layout for each orientation; the document has to name one.");
+      return;
+    }
+    char buffer[128];
+    snprintf(buffer, sizeof(buffer), "The panel is in %s now, so a layout for %s was not saved.",
+             ORIENTATION_NAMES[which], parsed.orientation == ORIENTATION_NAMES[LANDSCAPE] ? "landscape" : "portrait");
+    send_error_(request, 409, buffer);
     return;
   }
   /* A layout that lost cards on the way in is refused rather than saved as
    * something the editor did not ask for. The editor already refuses to place
    * a card that does not fit, so this only catches another client. */
-  if (dropped > 0) {
+  if (parsed.dropped > 0) {
     char buffer[96];
-    snprintf(buffer, sizeof(buffer), "%u card(s) are outside the grid or overlap another card.", dropped);
+    snprintf(buffer, sizeof(buffer), "%u card(s) are outside the grid or overlap another card.", parsed.dropped);
     send_error_(request, 400, buffer);
     return;
   }
@@ -2164,7 +2436,12 @@ void MediaControllerGrid::handle_save_layout_(AsyncWebServerRequest *request) {
   const bool backed_up = static_cast<bool>(this->backup_);
   /* Writing to flash, redrawing LVGL and asking Home Assistant for anything
    * all belong to the main loop; this runs on the HTTP server task. */
-  this->defer([this, cards]() mutable { this->adopt_(std::move(cards), true); });
+  this->defer([this, which, cards = std::move(parsed.cards[which])]() mutable {
+    /* The page may have been open since before an element was removed. */
+    if (this->has_portrait_ && !this->entries_.empty())
+      this->drop_gone_(&cards);
+    this->adopt_(which, std::move(cards), true);
+  });
 
   JsonDocument doc;
   JsonObject root = doc.to<JsonObject>();

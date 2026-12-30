@@ -6,14 +6,14 @@
     <title>Media Controller — ESP32 panel installer</title>
     <meta
       name="description"
-      content="Install the Media Controller firmware on an ESP32-S3-4848S040 touch panel from your browser, over USB. No ESPHome, no YAML, no config file."
+      content="Install the Media Controller firmware on an ESP32-S3-4848S040 or a Waveshare ESP32-S3-Touch-LCD-4.3 touch panel from your browser, over USB. No ESPHome, no YAML, no config file."
     />
     <meta name="color-scheme" content="dark" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Media Controller — ESP32 panel installer" />
     <meta
       property="og:description"
-      content="Flash the Media Controller firmware onto an ESP32-S3-4848S040 touch panel straight from the browser, over USB."
+      content="Flash the Media Controller firmware onto an ESP32-S3-4848S040 or a Waveshare ESP32-S3-Touch-LCD-4.3 touch panel straight from the browser, over USB."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -411,7 +411,7 @@
         color: var(--green);
       }
 
-      @media (max-width: 780px) {
+      @media (max-width: 848px) {
         .site-nav {
           display: none;
         }
@@ -525,10 +525,17 @@
       }
 
       .btn[disabled],
-      .btn[aria-disabled="true"] {
+      .btn[disabled]:hover {
         opacity: 0.45;
         cursor: not-allowed;
         transform: none;
+        background: var(--bg-card);
+        border-color: var(--border-bright);
+        color: var(--text-bright);
+        box-shadow: none;
+      }
+      .btn[disabled]:hover::before {
+        color: var(--green);
       }
 
       /* ============================================================
@@ -710,6 +717,9 @@
       .fact__val--green {
         color: var(--green);
       }
+      .fact__note {
+        font-size: 0.78rem;
+      }
 
       /* ============================================================
          NOTICES
@@ -752,6 +762,135 @@
       }
 
       /* ============================================================
+         BOARD CHOICE
+         ============================================================ */
+      .boards {
+        border: 0;
+        /* A fieldset refuses to shrink below its content otherwise. */
+        min-width: 0;
+        margin-bottom: var(--space-6);
+      }
+      .boards .term__subtitle {
+        margin-top: 0;
+        padding: 0;
+      }
+
+      .boards__list {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+        gap: var(--space-4);
+      }
+
+      .board {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+        padding: var(--space-4);
+        border: 1px solid var(--border-bright);
+        border-radius: var(--radius);
+        background: var(--bg);
+        font-size: 0.82rem;
+        line-height: 1.55;
+        cursor: pointer;
+        transition: border-color var(--transition), box-shadow var(--transition),
+          background var(--transition);
+      }
+      .board:hover {
+        border-color: var(--green-dim);
+      }
+      .board:has(input:checked) {
+        border-color: var(--green);
+        background: var(--bg-hover);
+        box-shadow: inset 0 0 0 1px var(--green), var(--green-glow-sm);
+      }
+      .board:has(input:focus-visible) {
+        outline: 2px solid var(--green);
+        outline-offset: 2px;
+      }
+      .board:has(input:disabled) {
+        border-style: dashed;
+        border-color: var(--border);
+        cursor: not-allowed;
+      }
+      .board:has(input:disabled) .board__shape {
+        opacity: 0.4;
+      }
+
+      .board__head {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--space-3);
+      }
+      .board__head input {
+        flex-shrink: 0;
+        width: 1.15rem;
+        height: 1.15rem;
+        margin-top: 0.15rem;
+        accent-color: var(--green);
+        cursor: inherit;
+      }
+      /* The card draws the ring, around everything the radio stands for. */
+      .board__head input:focus-visible {
+        outline: none;
+      }
+      .board__name {
+        font-size: 0.92rem;
+        font-weight: 700;
+        color: var(--text-bright);
+        overflow-wrap: anywhere;
+      }
+      .board:has(input:checked) .board__name {
+        color: var(--green);
+      }
+      .board__state {
+        display: block;
+        font-size: 0.75rem;
+        font-weight: 400;
+        color: var(--amber);
+      }
+
+      .board__shape {
+        display: block;
+        width: 100%;
+        max-width: 224px;
+        margin: 0 auto;
+        color: var(--green-dim);
+      }
+      .board__shape text {
+        fill: var(--text-bright);
+        font-family: var(--font-mono);
+        font-size: 9px;
+        text-anchor: middle;
+      }
+
+      .board__row {
+        display: grid;
+        grid-template-columns: 6.5rem 1fr;
+        gap: var(--space-2);
+        padding: 0.1rem 0;
+      }
+      .board__key {
+        color: var(--text-muted);
+      }
+      .board__val {
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      .board__val b {
+        color: var(--text-bright);
+      }
+      .board__note {
+        display: block;
+        margin-top: var(--space-3);
+        padding-top: var(--space-3);
+        border-top: 1px dashed var(--border-bright);
+        color: var(--text);
+      }
+      .board__note b {
+        color: var(--amber);
+      }
+
+      /* ============================================================
          INSTALL ROW
          ============================================================ */
       .install-row {
@@ -767,6 +906,7 @@
 
       .build {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--space-2);
         font-size: 0.78rem;
@@ -933,6 +1073,7 @@
           <a href="https://github.com/VahaC/ha-media-controller" rel="noreferrer"
             >github</a
           >
+          <a href="https://vahac.com" rel="noreferrer">blog</a>
         </nav>
       </div>
     </header>
@@ -945,16 +1086,16 @@
             <span class="prompt-sep">:</span>
             <span class="prompt-dir">~/ha-media-controller</span>
             <span class="prompt-char">$</span>
-            <span class="prompt-cmd">./flash --board esp32-s3-4848s040</span>
+            <span class="prompt-cmd">./flash --board $BOARD</span>
             <span class="cursor" aria-hidden="true"></span>
           </div>
 
           <h1 class="hero__title">Flash the panel from your browser</h1>
 
           <p class="hero__subtitle">
-            Install the Media Controller touch-panel firmware on an ESP32-S3
-            board over a USB cable. No ESPHome, no YAML and no configuration
-            file — the whole thing happens on this page.
+            Install the Media Controller touch-panel firmware on one of two
+            ESP32-S3 boards over a USB cable. No ESPHome, no YAML and no
+            configuration file — the whole thing happens on this page.
           </p>
 
           <div class="hero__ctas">
@@ -968,9 +1109,11 @@
           </div>
 
           <div class="hero__stats">
-            <span class="hero__stat">Board <span>ESP32-S3-4848S040</span></span>
-            <span class="hero__stat">Display <span>480×480 ST7701S</span></span>
-            <span class="hero__stat">Touch <span>GT911</span></span>
+            <span class="hero__stat"
+              >Boards
+              <span>ESP32-S3-4848S040 · Waveshare ESP32-S3-Touch-LCD-4.3</span></span
+            >
+            <span class="hero__stat">Displays <span>480×480 · 800×480</span></span>
             <span class="hero__stat"
               >Build <span id="hero-version">…</span></span
             >
@@ -1018,15 +1161,165 @@
                   </p>
                 </div>
 
+                <fieldset class="boards">
+                  <legend class="term__subtitle">Choose your board</legend>
+                  <p>
+                    Each board has its own image, and the browser cannot tell
+                    the two apart: both are the same ESP32-S3 chip. Compare
+                    yours with the drawings: they are to the same scale.
+                  </p>
+
+                  <div class="boards__list">
+                    <label class="board">
+                      <span class="board__head">
+                        <input
+                          type="radio"
+                          name="board"
+                          value="esp32-s3-4848s040"
+                          autocomplete="off"
+                          aria-labelledby="name-4848s040"
+                          aria-describedby="about-4848s040"
+                          disabled
+                        />
+                        <span class="board__name" id="name-4848s040"
+                          >ESP32-S3-4848S040
+                          <span class="board__state" hidden></span
+                        ></span>
+                      </span>
+                      <svg class="board__shape" viewBox="0 0 112 92" aria-hidden="true">
+                        <rect
+                          x="13"
+                          y="3"
+                          width="86"
+                          height="86"
+                          rx="3"
+                          fill="#060c06"
+                          stroke="currentColor"
+                        />
+                        <rect
+                          x="20"
+                          y="10"
+                          width="72"
+                          height="72"
+                          fill="rgba(74, 222, 128, 0.1)"
+                          stroke="currentColor"
+                          stroke-width="0.6"
+                        />
+                        <text x="56" y="49">480 × 480</text>
+                      </svg>
+                      <span id="about-4848s040">
+                        <span class="board__row">
+                          <span class="board__key">Screen</span>
+                          <span class="board__val"><b>4″, square</b></span>
+                        </span>
+                        <span class="board__row">
+                          <span class="board__key">Resolution</span>
+                          <span class="board__val">480 × 480</span>
+                        </span>
+                        <span class="board__row">
+                          <span class="board__key">On the back</span>
+                          <span class="board__val"
+                            >a name with <code>4848S040</code> in it</span
+                          >
+                        </span>
+                        <span class="board__row">
+                          <span class="board__key">USB-C ports</span>
+                          <span class="board__val">one</span>
+                        </span>
+                      </span>
+                    </label>
+
+                    <label class="board">
+                      <span class="board__head">
+                        <input
+                          type="radio"
+                          name="board"
+                          value="waveshare-s3-touch-lcd-4.3"
+                          autocomplete="off"
+                          aria-labelledby="name-waveshare-43"
+                          aria-describedby="about-waveshare-43"
+                          disabled
+                        />
+                        <span class="board__name" id="name-waveshare-43"
+                          >Waveshare ESP32-S3-Touch-LCD-4.3
+                          <span class="board__state" hidden></span
+                        ></span>
+                      </span>
+                      <svg class="board__shape" viewBox="0 0 112 92" aria-hidden="true">
+                        <rect
+                          x="3"
+                          y="12"
+                          width="106"
+                          height="68"
+                          rx="1"
+                          fill="#060c06"
+                          stroke="currentColor"
+                        />
+                        <rect
+                          x="8.3"
+                          y="16.6"
+                          width="95.5"
+                          height="54.4"
+                          fill="rgba(74, 222, 128, 0.1)"
+                          stroke="currentColor"
+                          stroke-width="0.6"
+                        />
+                        <text x="56" y="47">800 × 480</text>
+                      </svg>
+                      <span id="about-waveshare-43">
+                        <span class="board__row">
+                          <span class="board__key">Screen</span>
+                          <span class="board__val"><b>4.3″, wide</b></span>
+                        </span>
+                        <span class="board__row">
+                          <span class="board__key">Resolution</span>
+                          <span class="board__val">800 × 480</span>
+                        </span>
+                        <span class="board__row">
+                          <span class="board__key">On the back</span>
+                          <span class="board__val"
+                            ><code>ESP32-S3-LCD-4.3</code> and the Waveshare
+                            logo</span
+                          >
+                        </span>
+                        <span class="board__row">
+                          <span class="board__key">USB-C ports</span>
+                          <span class="board__val"
+                            >two — use the one marked <code>UART</code></span
+                          >
+                        </span>
+                        <span class="board__row">
+                          <span class="board__key">Module</span>
+                          <span class="board__val"
+                            ><code>N16R8</code>, with 16 MB of flash</span
+                          >
+                        </span>
+                        <span class="board__note">
+                          <b>It has to be the touch version</b>, with black
+                          glass up to the edges. The one sold as
+                          <code>ESP32-S3-LCD-4.3</code>, without “Touch”, has a
+                          bare metal frame around the screen and no touch
+                          panel, and will not work. The back reads the same on
+                          both.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+
                 <ol class="steps">
                   <li>
                     Connect the panel to
                     <strong>the computer you are reading this on</strong> with a
                     USB-C data cable. The cable has to carry data — a
                     charge-only cable will power the panel and show up as
-                    nothing.
+                    nothing. On the Waveshare board use the port marked
+                    <code>UART</code>.
                   </li>
-                  <li>Press <strong>Connect</strong> and pick the serial port.</li>
+                  <li>
+                    Press <strong>Connect and install</strong> and pick the
+                    serial port.
+                  </li>
                   <li>
                     Choose <strong>Install Media Controller</strong> and confirm
                     erasing the device. The first install takes about a minute.
@@ -1040,7 +1333,13 @@
 
                 <div class="install-row">
                   <esp-web-install-button id="install-button">
-                    <button class="btn btn--primary" slot="activate">
+                    <button
+                      class="btn btn--primary"
+                      slot="activate"
+                      id="connect-button"
+                      aria-describedby="chosen-board"
+                      disabled
+                    >
                       Connect and install
                     </button>
                     <span class="slot-msg" slot="unsupported"
@@ -1051,9 +1350,11 @@
                     >
                   </esp-web-install-button>
 
-                  <span class="build" id="version-line">
-                    <span class="build__label">firmware</span>
-                    <span class="build__value" id="version-value">loading…</span>
+                  <span class="build" id="chosen-board" role="status">
+                    <span class="build__label" id="chosen-label"
+                      >Choose your board first.</span
+                    >
+                    <span class="build__value" id="chosen-version" hidden></span>
                   </span>
                 </div>
 
@@ -1084,14 +1385,18 @@
 
                 <div class="facts">
                   <div class="fact">
-                    <div class="fact__key">Board</div>
+                    <div class="fact__key">Square panel</div>
                     <div class="fact__val fact__val--green">
                       ESP32-S3-4848S040
                     </div>
+                    <div class="fact__note">4″ 480×480 · ST7701S</div>
                   </div>
                   <div class="fact">
-                    <div class="fact__key">Panel</div>
-                    <div class="fact__val">4″ 480×480 · ST7701S</div>
+                    <div class="fact__key">Wide panel</div>
+                    <div class="fact__val fact__val--green">
+                      Waveshare ESP32-S3-Touch-LCD-4.3
+                    </div>
+                    <div class="fact__note">4.3″ 800×480 · RGB</div>
                   </div>
                   <div class="fact">
                     <div class="fact__key">Touch</div>
@@ -1104,18 +1409,16 @@
                 </div>
 
                 <p>
-                  One firmware image for the
-                  <strong>ESP32-S3-4848S040</strong> — the 4-inch 480×480 board
-                  with an ST7701S display and a GT911 touchscreen. It is the
-                  only board this image is built for. Flashing it onto anything
-                  else will not damage the board, but nothing will be drawn on
-                  the screen.
+                  The same firmware, built once for each of the two boards. An
+                  image drives only the display it was built for: on the other
+                  board, or on anything else, it does no damage and draws
+                  nothing on the screen.
                 </p>
                 <p>
-                  The image is identical for every panel. It contains no Wi-Fi
-                  password, no Home Assistant address and no access token: those
-                  are added afterwards, on your own machine and on your own
-                  network.
+                  The image is identical for every panel of one kind. It
+                  contains no Wi-Fi password, no Home Assistant address and no
+                  access token: those are added afterwards, on your own machine
+                  and on your own network.
                 </p>
               </div>
             </section>
@@ -1150,9 +1453,9 @@
                   point, <strong>Media Controller Setup</strong>, after about a
                   minute. Join it from a phone and a page opens where you can
                   enter the new network. You can also plug the panel back into a
-                  computer and use the <strong>Connect</strong> button above,
-                  which offers the Wi-Fi step again without reinstalling
-                  anything.
+                  computer, choose your board above and press
+                  <strong>Connect and install</strong>, which offers the Wi-Fi
+                  step again without reinstalling anything.
                 </p>
               </div>
             </section>
@@ -1216,9 +1519,14 @@
                 <ul class="bullets">
                   <li>Try another USB-C cable. Charge-only cables are common.</li>
                   <li>
+                    On the Waveshare board, use the USB-C port marked
+                    <code>UART</code>, not the one marked <code>USB</code>.
+                  </li>
+                  <li>
                     On Windows, install the driver for the board's
-                    USB-to-serial chip (CH340 or CP210x) and unplug and replug
-                    the panel.
+                    USB-to-serial chip — CH340 or CP210x on the
+                    ESP32-S3-4848S040, CH343 on the Waveshare board — and unplug
+                    and replug the panel.
                   </li>
                   <li>
                     Close anything else holding the port — an ESPHome dashboard,
@@ -1234,7 +1542,7 @@
                   <li>Hold <kbd>BOOT</kbd> down.</li>
                   <li>Press and release <kbd>RESET</kbd>.</li>
                   <li>Release <kbd>BOOT</kbd>.</li>
-                  <li>Press <strong>Connect</strong> again.</li>
+                  <li>Press <strong>Connect and install</strong> again.</li>
                 </ol>
                 <p>
                   Both buttons are on the back of the board. After a successful
@@ -1247,8 +1555,29 @@
                 </h3>
                 <p>
                   Give it fifteen seconds — the display initialises after the
-                  rest of the firmware. If it stays dark, the board is probably
-                  not an ESP32-S3-4848S040.
+                  rest of the firmware. If it stays dark, the image was most
+                  likely the one for the other board. Everything else can look
+                  normal: the install finishes, and the panel may even join your
+                  Wi-Fi.
+                </p>
+                <p>
+                  Nothing is damaged and nothing is lost.
+                  <a href="#install">Choose the other board above</a> and
+                  install again over the same cable. If neither image lights the
+                  screen, the board is not one of the two this page supports. On
+                  a Waveshare board also check that the metal can on the back
+                  reads <code>N16R8</code>: the image needs 16 MB of flash and
+                  does not start on a module with less.
+                </p>
+
+                <h3 class="term__subtitle">
+                  A picture, but nothing reacts to touch
+                </h3>
+                <p>
+                  On the Waveshare board this is the version without a touch
+                  panel, sold as <code>ESP32-S3-LCD-4.3</code>. The panel cannot
+                  be used without touch; it has to be the
+                  <code>ESP32-S3-Touch-LCD-4.3</code>.
                 </p>
               </div>
             </section>
@@ -1261,16 +1590,21 @@
                   <span class="term__dot dot-yellow"></span>
                   <span class="term__dot dot-green"></span>
                 </span>
-                <span class="term__path">~/update --usb</span>
+                <span class="term__path">~/update</span>
               </div>
               <div class="term__body">
                 <h2 class="term__title">Updating</h2>
                 <p>
-                  Updates are installed the same way: connect the panel over USB
-                  and press <strong>Install</strong> again. There is
-                  deliberately no over-the-air update in this image — an update
-                  password compiled into a file anybody can download would
-                  protect nothing.
+                  A panel installed from this page is updated from Home
+                  Assistant, without a cable: a newer version appears under
+                  <strong>Settings → Updates</strong>, and Home Assistant picks
+                  the image for the right board itself.
+                </p>
+                <p>
+                  This page is the way back when that is not possible, and the
+                  way forward for a panel on firmware older than 0.6.0, which
+                  cannot update itself. Connect it over USB, choose the
+                  <strong>same board</strong> as before and install again.
                 </p>
                 <p>
                   Installing over an existing panel keeps its Wi-Fi credentials
@@ -1319,13 +1653,24 @@
       src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
     ></script>
     <script>
-      // Which build this page installs. Written by the release workflow, so a
+      // What this page installs: one image per board, named by
+      // versions.json. That file is written by the release workflow, so a
       // published page always names one specific version rather than whatever
       // happens to be at a fixed path.
-      const versionLine = document.getElementById("version-line");
-      const versionValue = document.getElementById("version-value");
+      //
+      // Both boards report the same chip, so ESP Web Tools would flash either
+      // image onto either of them. The person at the page is the only one who
+      // can tell, which is why nothing is preselected and why the button has
+      // no manifest, and cannot be pressed, until they have.
+      const TOP_LEVEL_BOARD = "esp32-s3-4848s040";
+
+      const installButton = document.getElementById("install-button");
+      const connectButton = document.getElementById("connect-button");
+      const chosenLabel = document.getElementById("chosen-label");
+      const chosenVersion = document.getElementById("chosen-version");
       const heroVersion = document.getElementById("hero-version");
-      const button = document.getElementById("install-button");
+      const choices = [...document.querySelectorAll('input[name="board"]')];
+      const builds = new Map();
 
       if (!window.isSecureContext) {
         document.getElementById("insecure").hidden = false;
@@ -1333,23 +1678,61 @@
         document.getElementById("unsupported").hidden = false;
       }
 
+      // The 480x480 board is described at the top level and every other one
+      // under `boards`; see "The release index" in docs/CONTRACT.md. An index
+      // without `boards` is an older one and still installs the first board.
+      function buildFor(index, board) {
+        const section =
+          board === TOP_LEVEL_BOARD ? index : (index.boards || {})[board];
+        const build = ((section && section.builds) || [])[0];
+        return build && build.manifest && build.version ? build : undefined;
+      }
+
+      function showChoice() {
+        const choice = choices.find((input) => input.checked);
+        const build = choice && builds.get(choice.value);
+        connectButton.disabled = !build;
+        chosenVersion.hidden = !build;
+        if (build) {
+          installButton.setAttribute("manifest", build.manifest);
+          chosenLabel.textContent = document
+            .getElementById(choice.getAttribute("aria-labelledby"))
+            .firstChild.textContent.trim();
+          chosenVersion.textContent = build.version;
+        } else {
+          installButton.removeAttribute("manifest");
+          chosenLabel.textContent = builds.size
+            ? "Choose your board first."
+            : "Nothing to install.";
+        }
+      }
+
+      function offer(index) {
+        for (const choice of choices) {
+          const build = buildFor(index, choice.value);
+          if (build) builds.set(choice.value, build);
+          choice.disabled = !build;
+          const state = choice.closest(".board").querySelector(".board__state");
+          state.hidden = Boolean(build);
+          state.textContent = build ? "" : "not available yet";
+        }
+        const versions = new Set([...builds.values()].map((b) => b.version));
+        heroVersion.textContent = [...versions].join(" · ") || "unknown";
+        document.getElementById("manifest-error").hidden = builds.size > 0;
+        showChoice();
+      }
+
+      for (const choice of choices) {
+        choice.addEventListener("change", showChoice);
+      }
+
       fetch("versions.json", { cache: "no-store" })
         .then((response) => {
           if (!response.ok) throw new Error(String(response.status));
           return response.json();
         })
-        .then((data) => {
-          const build = (data.builds || [])[0];
-          if (!build) throw new Error("no builds");
-          button.setAttribute("manifest", build.manifest);
-          versionValue.textContent = build.version;
-          heroVersion.textContent = build.version;
-        })
-        .catch(() => {
-          versionLine.hidden = true;
-          heroVersion.textContent = "unknown";
-          document.getElementById("manifest-error").hidden = false;
-        });
+        .then(offer)
+        .catch(() => offer({}));
     </script>
   </body>
 </html>

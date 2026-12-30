@@ -93,6 +93,9 @@ is ever written by hand is an optional set of fallbacks.
 - The display turns off automatically after an inactivity timeout, set in
   Home Assistant and 30 seconds by default. Zero keeps the display on until
   the Power button is pressed.
+- **Screen off while playing**, a switch in Home Assistant, decides whether
+  that timeout also runs while music plays. It is on until somebody turns it
+  off, which is what the tablet always did.
 - The poll interval, the playlist refresh interval, and that timeout are
   number entities on the panel's Home Assistant device. A change is applied
   within a poll cycle and restarts nothing.
@@ -326,6 +329,14 @@ running. A **settings**
 change does not restart anything: the panel adopts a new poll interval on the
 spot, and the Power button handler notices the new screen timeout in the cache
 within half a second.
+
+The handler reads two more things from that cache: the **Screen off while
+playing** setting, and whether the player is playing. With the setting off,
+the timeout is counted from the last touch or from the last moment music was
+playing, whichever is later. So the display stays on through an album and the
+gaps between its tracks, and a pause gets the whole timeout before it goes
+dark. Only the timeout is affected: the Power button and the **Screen** switch
+turn the display off during music as before, and nothing here turns it on.
 
 ### The display, and who owns it
 

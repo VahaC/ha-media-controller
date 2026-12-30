@@ -7,7 +7,8 @@ things are covered:
 * **which build, if any, a panel should be offered.** The index is a file on
   a public web page, so it is treated as untrusted input throughout: a
   malformed entry must mean "no update", never an exception, and never a
-  different build than the one asked for;
+  different build than the one asked for — which since the second board also
+  means never the same version built for the other one;
 * **what a download nonce permits.** It is the only thing standing in front
   of the image route, because ESPHome's update client cannot send an
   `Authorization` header, so its single use and its expiry are load-bearing
@@ -42,15 +43,27 @@ NONCE_LENGTH = firmware_release.NONCE_LENGTH
 NONCE_TTL_SECONDS = firmware_release.NONCE_TTL_SECONDS
 FirmwareRelease = firmware_release.FirmwareRelease
 NonceStore = firmware_release.NonceStore
+board_matches = firmware_release.board_matches
 can_update_over_the_air = firmware_release.can_update_over_the_air
 esphome_build_notes = firmware_release.esphome_build_notes
 is_newer = firmware_release.is_newer
-read_index = firmware_release.read_index
 read_version = firmware_release.read_version
 select_release = firmware_release.select_release
 
 SHA = "a" * 64
 MD5 = "b" * 32
+
+BOARD_480 = "esp32-s3-4848s040"
+BOARD_43 = "waveshare-s3-touch-lcd-4.3"
+
+
+def read_index(document: object, board: str = BOARD_480):
+    """Read an index for the board every test before the second one is about.
+
+    The function itself has no default, on purpose: a caller that forgot the
+    board would be handed the 480x480 builds.
+    """
+    return firmware_release.read_index(document, board)
 
 
 def build(
@@ -78,6 +91,20 @@ def build(
 def index(*entries: dict) -> dict:
     """Return a release index document around some entries."""
     return {"latest": "0.6.0", "builds": list(entries)}
+
+
+def build_43(version: str = "0.6.0", **overrides: object) -> dict:
+    """Return one index entry of the other board, differing in every byte."""
+    return build(
+        version,
+        ota={
+            "path": f"firmware/{version}/{BOARD_43}/panel.ota.bin",
+            "size": 2_100_000,
+            "sha256": "c" * 64,
+            "md5": "d" * 32,
+        },
+        **overrides,
+    )
 
 
 class VersionTests(unittest.TestCase):
@@ -165,6 +192,137 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(len(releases), 1)
 
 
+class BoardTests(unittest.TestCase):
+    """Two boards on one version number, in one document."""
+
+    def document(self, boards: object) -> dict:
+        """Return an index with a 480x480 build and whatever `boards` is."""
+        return {**index(build("0.7.0")), "boards": boards}
+
+    def test_the_top_level_is_the_480_board(self) -> None:
+        self.assertEqual(firmware_release.TOP_LEVEL_BOARD, BOARD_480)
+        self.assertEqual(
+            [release.board for release in read_index(index(build()))],
+            [BOARD_480],
+        )
+
+    def test_the_same_version_is_two_builds(self) -> None:
+        document = self.document({BOARD_43: index(build_43("0.7.0"))})
+        (square,) = read_index(document, BOARD_480)
+        (wide,) = read_index(document, BOARD_43)
+        self.assertEqual(square.version, wide.version)
+        self.assertEqual((square.board, wide.board), (BOARD_480, BOARD_43))
+        self.assertEqual((square.sha256, wide.sha256), (SHA, "c" * 64))
+        self.assertNotEqual(square.path, wide.path)
+        self.assertNotEqual(square, wide)
+
+    def test_the_same_entry_is_still_two_builds(self) -> None:
+        # The board is part of the record, so a publishing mistake that wrote
+        # one entry twice cannot make one held image stand for the other.
+        document = self.document({BOARD_43: index(build("0.7.0"))})
+        self.assertNotEqual(
+            read_index(document, BOARD_480), read_index(document, BOARD_43)
+        )
+
+    def test_an_entry_cannot_name_its_own_board(self) -> None:
+        document = self.document(
+            {BOARD_43: index(build_43("0.7.0", board=BOARD_480))}
+        )
+        (wide,) = read_index(document, BOARD_43)
+        self.assertEqual(wide.board, BOARD_43)
+
+    def test_an_index_with_no_boards_has_nothing_for_the_other_one(self) -> None:
+        # Every index published so far. The 480x480 builds in it are not a
+        # fallback for anything.
+        self.assertEqual(read_index(index(build("0.7.0")), BOARD_43), ())
+
+    def test_a_board_the_index_does_not_name_has_nothing(self) -> None:
+        document = self.document({BOARD_43: index(build_43("0.7.0"))})
+        for board in ("", "esp32-s3", BOARD_43.upper(), "latest", "builds"):
+            with self.subTest(board=board):
+                self.assertEqual(read_index(document, board), ())
+
+    def test_a_malformed_boards_means_no_update(self) -> None:
+        malformed = (
+            None,
+            [],
+            [BOARD_43],
+            "",
+            BOARD_43,
+            7,
+            True,
+            {},
+            {BOARD_43: None},
+            {BOARD_43: []},
+            {BOARD_43: [build_43("0.7.0")]},
+            {BOARD_43: "0.7.0"},
+            {BOARD_43: {}},
+            {BOARD_43: {"latest": "0.7.0"}},
+            {BOARD_43: {"builds": None}},
+            {BOARD_43: {"builds": "0.7.0"}},
+            {BOARD_43: {"builds": [None, [], "0.7.0", {"version": "0.7.0"}]}},
+            {BOARD_43: {"boards": {BOARD_43: index(build_43("0.7.0"))}}},
+        )
+        for boards in malformed:
+            with self.subTest(boards=boards):
+                document = self.document(boards)
+                self.assertEqual(read_index(document, BOARD_43), ())
+                # And it costs the board beside it nothing.
+                self.assertEqual(
+                    read_index(document, BOARD_480),
+                    read_index(index(build("0.7.0"))),
+                )
+
+    def test_a_broken_top_level_costs_the_other_board_nothing(self) -> None:
+        document = {
+            "builds": "0.7.0",
+            "boards": {BOARD_43: index(build_43("0.7.0"))},
+        }
+        self.assertEqual(read_index(document, BOARD_480), ())
+        self.assertEqual(len(read_index(document, BOARD_43)), 1)
+
+    def test_a_section_for_the_480_board_is_not_read(self) -> None:
+        # Its builds are the top level, where integrations that know no other
+        # board find them. Two answers for one board would be one too many.
+        document = self.document({BOARD_480: index(build("0.9.0"))})
+        self.assertEqual(
+            [release.version for release in read_index(document, BOARD_480)],
+            ["0.7.0"],
+        )
+
+    def test_a_document_that_is_not_one_has_no_boards_either(self) -> None:
+        for document in (None, [], "", 7, {}):
+            with self.subTest(document=document):
+                self.assertEqual(read_index(document, BOARD_43), ())
+
+
+class BoardMatchTests(unittest.TestCase):
+    """Whether a panel is on the board it was added as."""
+
+    def test_the_same_board_matches(self) -> None:
+        for board in (BOARD_480, BOARD_43):
+            self.assertTrue(board_matches(board, board))
+
+    def test_another_board_does_not(self) -> None:
+        for board, reported in (
+            (BOARD_480, BOARD_43),
+            (BOARD_43, BOARD_480),
+            (BOARD_480, "unreadable"),
+            ("", BOARD_480),
+            ("", BOARD_43),
+        ):
+            with self.subTest(board=board, reported=reported):
+                self.assertFalse(board_matches(board, reported))
+
+    def test_silence_is_the_480_board(self) -> None:
+        self.assertTrue(board_matches(BOARD_480, ""))
+        self.assertFalse(board_matches(BOARD_43, ""))
+        self.assertFalse(board_matches("some-third-board", ""))
+
+    def test_silence_is_what_a_client_with_no_firmware_says(self) -> None:
+        self.assertTrue(board_matches("", ""))
+
+
 class SelectionTests(unittest.TestCase):
     """Which of the published builds a particular panel is offered."""
 
@@ -241,31 +399,42 @@ class NonceTests(unittest.TestCase):
 
     def test_a_nonce_is_accepted_once(self) -> None:
         store = NonceStore()
-        token = store.issue("aabbcc", "0.6.0", now=0.0)
+        token = store.issue("aabbcc", BOARD_480, "0.6.0", now=0.0)
         permitted = store.consume(token, now=1.0)
         assert permitted is not None
         self.assertEqual(permitted.panel_id, "aabbcc")
+        self.assertEqual(permitted.board, BOARD_480)
         self.assertEqual(permitted.version, "0.6.0")
+
+    def test_a_nonce_remembers_which_board_it_was_issued_for(self) -> None:
+        store = NonceStore()
+        square = store.issue("aabbcc", BOARD_480, "0.6.0", now=0.0)
+        wide = store.issue("ddeeff", BOARD_43, "0.6.0", now=0.0)
+        first = store.consume(wide, now=1.0)
+        second = store.consume(square, now=1.0)
+        assert first is not None and second is not None
+        self.assertEqual((first.board, first.panel_id), (BOARD_43, "ddeeff"))
+        self.assertEqual((second.board, second.panel_id), (BOARD_480, "aabbcc"))
 
     def test_a_nonce_is_not_accepted_twice(self) -> None:
         store = NonceStore()
-        token = store.issue("aabbcc", "0.6.0", now=0.0)
+        token = store.issue("aabbcc", BOARD_480, "0.6.0", now=0.0)
         self.assertIsNotNone(store.consume(token, now=1.0))
         self.assertIsNone(store.consume(token, now=2.0))
 
     def test_a_nonce_expires(self) -> None:
         store = NonceStore()
-        token = store.issue("aabbcc", "0.6.0", now=0.0)
+        token = store.issue("aabbcc", BOARD_480, "0.6.0", now=0.0)
         self.assertIsNone(store.consume(token, now=NONCE_TTL_SECONDS + 1.0))
 
     def test_an_unknown_nonce_is_refused(self) -> None:
         store = NonceStore()
-        store.issue("aabbcc", "0.6.0", now=0.0)
+        store.issue("aabbcc", BOARD_480, "0.6.0", now=0.0)
         self.assertIsNone(store.consume("f" * NONCE_LENGTH, now=1.0))
 
     def test_a_value_of_the_wrong_shape_is_refused(self) -> None:
         store = NonceStore()
-        store.issue("aabbcc", "0.6.0", now=0.0)
+        store.issue("aabbcc", BOARD_480, "0.6.0", now=0.0)
         for token in ("", "abc", "f" * (NONCE_LENGTH + 1), None, 12):
             with self.subTest(token=token):
                 self.assertIsNone(store.consume(token, now=1.0))
@@ -275,16 +444,16 @@ class NonceTests(unittest.TestCase):
         # what bounds this store by the number of paired panels rather than
         # by how often anything is asked for.
         store = NonceStore()
-        first = store.issue("aabbcc", "0.6.0", now=0.0)
-        second = store.issue("aabbcc", "0.6.0", now=1.0)
+        first = store.issue("aabbcc", BOARD_480, "0.6.0", now=0.0)
+        second = store.issue("aabbcc", BOARD_480, "0.6.0", now=1.0)
         self.assertNotEqual(first, second)
         self.assertIsNone(store.consume(first, now=2.0))
         self.assertIsNotNone(store.consume(second, now=2.0))
 
     def test_one_panel_does_not_invalidate_another(self) -> None:
         store = NonceStore()
-        first = store.issue("aabbcc", "0.6.0", now=0.0)
-        store.issue("ddeeff", "0.6.0", now=1.0)
+        first = store.issue("aabbcc", BOARD_480, "0.6.0", now=0.0)
+        store.issue("ddeeff", BOARD_480, "0.6.0", now=1.0)
         permitted = store.consume(first, now=2.0)
         assert permitted is not None
         self.assertEqual(permitted.panel_id, "aabbcc")
@@ -292,8 +461,8 @@ class NonceTests(unittest.TestCase):
     def test_expired_nonces_do_not_accumulate(self) -> None:
         store = NonceStore()
         for panel in range(5):
-            store.issue(f"panel{panel}", "0.6.0", now=0.0)
-        store.issue("later", "0.6.0", now=NONCE_TTL_SECONDS + 1.0)
+            store.issue(f"panel{panel}", BOARD_480, "0.6.0", now=0.0)
+        store.issue("later", BOARD_480, "0.6.0", now=NONCE_TTL_SECONDS + 1.0)
         self.assertEqual(len(store.nonces), 1)
 
 
@@ -302,6 +471,7 @@ class ReleaseShapeTests(unittest.TestCase):
 
     def test_a_complete_release_is_usable(self) -> None:
         release = FirmwareRelease(
+            board=BOARD_480,
             version="0.6.0",
             contract_version=8,
             path="firmware/0.6.0/media-controller-paired.ota.bin",
@@ -311,8 +481,21 @@ class ReleaseShapeTests(unittest.TestCase):
         )
         self.assertTrue(release.is_usable)
 
+    def test_a_release_for_no_board_is_not(self) -> None:
+        release = FirmwareRelease(
+            board="",
+            version="0.6.0",
+            contract_version=8,
+            path="x.bin",
+            size=2_000_000,
+            sha256=SHA,
+            md5=MD5,
+        )
+        self.assertFalse(release.is_usable)
+
     def test_a_release_with_no_contract_version_is_not(self) -> None:
         release = FirmwareRelease(
+            board=BOARD_480,
             version="0.6.0",
             contract_version=0,
             path="x.bin",

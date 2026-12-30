@@ -3,7 +3,8 @@
 Three are timings the panel applies while it runs, so changing one here
 changes its behavior within a poll cycle without restarting anything. The
 fourth is the backlight level, which is a command rather than a setting: it is
-sent once and the panel reports back what it actually reached.
+sent once and the panel reports back what it actually reached. A panel whose
+backlight only switches on and off does not get it.
 
 The last four are the theme opacities of a panel that draws with a theme.
 They were ESPHome numbers on the device's own ESPHome device until contract
@@ -56,14 +57,16 @@ async def async_setup_entry(
 ) -> None:
     """Create the numbers of one panel."""
     runtime = entry.runtime_data
-    async_add_entities(
-        [
-            PollIntervalNumber(entry, runtime),
-            PlaylistPollIntervalNumber(entry, runtime),
-            ScreenOffNumber(entry, runtime),
-            ScreenBrightnessNumber(entry, runtime),
-        ]
-    )
+    entities: list[NumberEntity] = [
+        PollIntervalNumber(entry, runtime),
+        PlaylistPollIntervalNumber(entry, runtime),
+        ScreenOffNumber(entry, runtime),
+    ]
+    # Without a level to set this would be a slider that never becomes
+    # available; the *Screen* switch is everything such a backlight does.
+    if runtime.client.profile.can_dim:
+        entities.append(ScreenBrightnessNumber(entry, runtime))
+    async_add_entities(entities)
     # Only a client that draws with a theme gets them. A tablet would have
     # nothing to apply a progress-ring opacity to, and four permanently
     # meaningless numbers on its device page would be worse than none.

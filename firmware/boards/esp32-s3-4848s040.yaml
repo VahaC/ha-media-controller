@@ -1,0 +1,195 @@
+# Board: ESP32-S3-4848S040, a 480x480 square panel.
+#
+# One file per board, and media-controller-ui.yaml includes the one named by
+# the `board` substitution. A board file holds what is true of the hardware and
+# of nothing else: buses, backlight, display, touchscreen. It supplies four
+# ids the rest of the firmware is written against:
+#
+#   tft_display       a display whose driver answers take_stats(), which is
+#                     what the status report reads. See components/st7701s/.
+#   tft_touch         the touchscreen, waking the screen the way it does below
+#   backlight         a light, with or without a brightness channel
+#   ui_apply_layout   a script that places every widget for the orientation in
+#                     layout_portrait
+#
+# Anything bigger that one board needs is an `!extend` on an id of the
+# interface package. The file name is the board's slug, which the update path
+# compares and the installer publishes, so renaming it renames the board.
+
+spi:
+  clk_pin: GPIO48
+  mosi_pin: GPIO47
+  interface: hardware
+  id: spihwd
+
+i2c:
+  id: touchscreen_bus
+  sda: GPIO19
+  scl:
+    number: 45
+    ignore_strapping_warning: true
+
+# -------------------- BACKLIGHT --------------------
+output:
+  - platform: ledc
+    pin: GPIO38
+    id: backlight_output
+    frequency: 1000Hz
+
+# Internal since contract version 9. It used to carry a name, which made it
+# a light in Home Assistant through the ESPHome integration — a second owner
+# of the same backlight that `switch.<panel>_screen` and
+# `number.<panel>_screen_brightness` already own over this contract. With the
+# native API gone there is nobody to publish it to, and one owner left.
+light:
+  - platform: monochromatic
+    output: backlight_output
+    id: backlight
+    internal: true
+    restore_mode: ALWAYS_ON
+
+# -------------------- DISPLAY (ST7701S RGB) --------------------
+display:
+  - platform: st7701s
+    id: tft_display
+    spi_id: spihwd
+    dimensions:
+      width: 480
+      height: 480
+    spi_mode: MODE3
+    data_rate: 2MHz
+    color_order: RGB
+    invert_colors: false
+    cs_pin: 39
+    de_pin: 18
+    hsync_pin: 16
+    vsync_pin: 17
+    pclk_pin: 21
+    # -- The pixel clock does three jobs at once. It sets how fast the bounce
+    # -- buffer drains. It sets how much of the PSRAM bus the display itself
+    # -- is using: 480x480 at two bytes is 460 kB a frame, about 21 MB/s at
+    # -- 12 MHz and 14 at 8, all of it read by the processor in an interrupt.
+    # -- And it sets the length of the vertical back porch in real time --
+    # -- ten lines, 430 us at 12 MHz and 650 at 8 -- which is the entire
+    # -- window the VSYNC interrupt has to land in if a restart of the DMA
+    # -- channel is to be invisible.
+    # --
+    # -- It is paid for in refresh rate: nominally about 45 Hz at 12 MHz and
+    # -- 30 at 8. Nominally, because the peripheral divides a 160 MHz PLL and
+    # -- takes what that lands on; at 8 MHz the division was exact and the
+    # -- panel measured 30.4 Hz against 30.4 calculated.
+    # --
+    # -- Eight, and back from twelve on a symptom rather than on a counter.
+    # -- At 8 the panel ran for hours at zero desyncs with 160 us of frame
+    # -- jitter against a 647 us back porch, so it was raised to 12 for the
+    # -- refresh rate. Twelve also read zero -- for as long as nobody touched
+    # -- the glass -- and twitched on every button press. Those are the same
+    # -- margin measured in two states. Between repaints the refill copies
+    # -- its 9600 bytes out of the cache, because the driver preloads the
+    # -- next chunk after each one, and that takes tens of microseconds
+    # -- against a 432 us deadline. A repaint is different: the LVGL draw
+    # -- buffer is in PSRAM too, so rendering and the flush behind it stream
+    # -- through the data cache and evict the preload, and the refill goes
+    # -- back to reading PSRAM cold -- on the order of 300 us -- while also
+    # -- writing back the dirty lines the repaint left. That is over 432 and
+    # -- it is not over 648, which is what eight buys. A wider bounce buffer
+    # -- does not help with this, and it was tried: the deadline and the copy
+    # -- grow together, and the shortfall is proportional to both.
+    # --
+    # -- The cache options in the esp32 block of media-controller-ui.yaml
+    # -- are the other half of the same fix: a longer cache line makes the
+    # -- cold copy faster, and a larger cache makes the preload likelier to
+    # -- survive a repaint. Twelve is worth trying again once `Display
+    # -- desyncs` has read zero through a session of button presses with them
+    # -- in place. --
+    pclk_frequency: 8MHz
+    # -- Ten is the stock value and it is back deliberately. Forty was tried,
+    # -- on the theory that a wider refill deadline would cover whichever
+    # -- stall was to blame without having to identify it. It changed nothing
+    # -- that could be seen, and it cost about 75 kB of internal RAM for the
+    # -- two buffers: free heap fell from 172 to 114 kB, the minimum from 134
+    # -- to 52, the largest free block from 82 to 34, and fragmentation went
+    # -- from 47% to 70%.
+    # --
+    # -- It changed nothing because the two halves of the trade cancel. The
+    # -- refill is a memcpy out of PSRAM inside the DMA end-of-frame
+    # -- interrupt, and the buffer size is its length: forty lines is 38 kB,
+    # -- about a millisecond, against a 430 us back porch. The VSYNC interrupt
+    # -- cannot run while that memcpy does -- same priority level -- so a
+    # -- buffer that is four times wider is also four times likelier to be
+    # -- holding the processor when the back porch runs out. Same bytes per
+    # -- frame either way, and only the shape of the risk moves.
+    # --
+    # -- The option stays because the fork exists and the number is a lever.
+    # -- It must divide the display height; the component refuses to compile
+    # -- otherwise. See components/st7701s/. --
+    bounce_buffer_lines: 10
+    # -- Upstream asks the RGB driver to restart its DMA channel on every
+    # -- iteration of the main loop, which the driver honours at the next
+    # -- VSYNC. ESP-IDF's own comment on the routine that honours it says what
+    # -- that costs: "this fix can lead to single-frame desyncs itself, as in:
+    # -- if this interrupt is late enough, the display will shift as the LCD
+    # -- controller already read out the first data bytes, and resetting DMA
+    # -- will re-send those." So the picture jumping on any repaint is not the
+    # -- repaint being slow. It is a restart nobody needed, asked for thirty
+    # -- times a second, landing late because a repaint had the PSRAM bus and
+    # -- the refill interrupt was still running when the back porch ended.
+    # --
+    # -- Nothing is given up by not asking. The driver in ESP-IDF 5.5 counts
+    # -- the end-of-frame interrupts it received in a frame against the number
+    # -- it expected and restarts by itself when they are short, which is the
+    # -- underrun the unconditional request was written for before that check
+    # -- existed. Turn this back on to reproduce the old behaviour. --
+    force_restart: false
+    pclk_inverted: false
+    hsync_pulse_width: 8
+    hsync_front_porch: 10
+    hsync_back_porch: 20
+    vsync_pulse_width: 8
+    vsync_front_porch: 10
+    vsync_back_porch: 10
+    auto_clear_enabled: false
+    update_interval: never
+    init_sequence:
+      - 1
+      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x10]
+      - [0xCD, 0x00]
+    data_pins:
+      red: [11, 12, 13, 14, 0]
+      green: [8, 20, 3, 46, 9, 10]
+      blue: [4, 5, 6, 7, 15]
+
+# -------------------- TOUCHSCREEN --------------------
+touchscreen:
+  - platform: gt911
+    id: tft_touch
+    display: tft_display
+    on_touch:
+      - lambda: |-
+          // -- Any touch counts as activity: reset the sleep timer --
+          id(screen_last_active_ms) = millis();
+      - if:
+          condition:
+            lambda: return !id(backlight).remote_values.is_on();
+          then:
+            # -- Wake-up touch is consumed: turn on only the backlight.
+            # -- Keep LVGL paused until the finger/gesture is fully released,
+            # -- so this same interaction cannot click, long-press or swipe anything.
+            - light.turn_on: backlight
+    on_release:
+      - lambda: |-
+          // -- Start the inactivity timeout from the end of the wake gesture --
+          id(screen_last_active_ms) = millis();
+      - if:
+          condition:
+            lvgl.is_paused:
+          then:
+            # -- Resume only after release; the wake gesture is already finished. --
+            - lvgl.resume:
+
+# -------------------- LAYOUT --------------------
+# Nothing to do: the screen is square, so the geometry written in the interface
+# package is right in all four rotations.
+script:
+  - id: ui_apply_layout
+    then: []

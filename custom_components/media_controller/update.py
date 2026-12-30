@@ -12,11 +12,13 @@ where people already look, and it says three things:
   else. Not what was current when it was paired, not what the installer page
   offers today — what the device says it is running;
 * **what it could be on**, from the release index the web installer
-  publishes, and only builds this integration already understands. A firmware
-  built against a newer contract would install perfectly and then ignore half
-  of what Home Assistant sends it, so it is not offered until the integration
-  is upgraded. That is the compatibility half of the question, and it is why
-  a firmware release is not simply "the newest file on the page";
+  publishes, and only builds for the panel's own board that this integration
+  already understands. The panel's own board is the one of the device type
+  it was added as, for as long as what it reports agrees. A firmware built
+  against a newer contract would install perfectly and then ignore half of
+  what Home Assistant sends it, so it is not offered until the integration is
+  upgraded. That is the compatibility half of the question, and it is why a
+  firmware release is not simply "the newest file on the page";
 * **whether an install is under way**, which is a window rather than a
   measurement: the device answers nothing at all while it writes flash, so
   Home Assistant waits without a percentage. The percentage exists — the
@@ -47,7 +49,9 @@ comes from the same package and is the same either way — so the decision is
 the firmware's, taken from whether an address was compiled into it, and a
 build that was ignores the `update` command and says so in its own log. See
 "What a client has to do to be updatable" in `docs/CONTRACT.md`. From here
-that panel simply never reports a new version, and the offer stands.
+that panel simply never reports a new version, and the offer stands. Only a
+board there is an ESPHome package for can have such a build, so only that
+board's update dialog asks about it.
 """
 
 from __future__ import annotations
@@ -65,10 +69,14 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_PROFILE, INSTALLER_URL
-from .firmware_release import FirmwareRelease, esphome_build_notes
+from .firmware_release import (
+    FirmwareRelease,
+    board_matches,
+    esphome_build_notes,
+)
 from .panel_entity import PanelEntity
 from .panel_firmware import FirmwareUnavailable, async_firmware_index
-from .profiles import UPDATE_KIND_FIRMWARE, panel_profile
+from .profiles import UPDATE_KIND_FIRMWARE, ClientProfile, panel_profile
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -98,7 +106,7 @@ async def async_setup_entry(
         # A tablet is rebuilt and copied over SSH. An entity with an Install
         # button that cannot install anything would be worse than no entity.
         return
-    async_add_entities([PanelFirmwareUpdate(hass, entry, runtime)])
+    async_add_entities([PanelFirmwareUpdate(hass, entry, runtime, profile)])
 
 
 class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
@@ -118,9 +126,7 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
     # same window, and a window with no percentage is shown as the
     # indeterminate spinner it should be.
     _attr_supported_features = (
-        UpdateEntityFeature.INSTALL
-        | UpdateEntityFeature.PROGRESS
-        | UpdateEntityFeature.RELEASE_NOTES
+        UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
     )
 
     def __init__(
@@ -128,11 +134,20 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
         hass: HomeAssistant,
         entry: ConfigEntry,
         runtime: object,
+        profile: ClientProfile,
     ) -> None:
         """Initialize the firmware update entity."""
         super().__init__(entry, runtime, "firmware")
-        # The index is shared by every panel in the installation: two of them
-        # moving to the same build download it once.
+        # Which board's builds this panel may be offered. A version number is
+        # published for more than one of them.
+        self._board = profile.board
+        # The notes are about builds made with ESPHome and about nothing
+        # else, so a board that cannot have one has no notes to show.
+        self._esphome_package = profile.esphome_package
+        if self._esphome_package:
+            self._attr_supported_features |= UpdateEntityFeature.RELEASE_NOTES
+        # The index is shared by every panel in the installation: two of the
+        # same board moving to the same build download it once.
         self._index = async_firmware_index(hass)
 
     async def async_added_to_hass(self) -> None:
@@ -166,9 +181,12 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
     @property
     def _offer(self) -> FirmwareRelease | None:
         """Return the build this panel should be offered, if any."""
-        return self._index.offer(
-            self.installed_version or "", self._panel.status.contract_version
-        )
+        return self._index.offer(self._board, self._panel.status)
+
+    @property
+    def _board_matches(self) -> bool:
+        """Return whether the panel is on the board it was added as."""
+        return board_matches(self._board, self._panel.status.board)
 
     @property
     def installed_version(self) -> str | None:
@@ -187,9 +205,11 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
 
         `None` while the release index has never been read: an installation
         with no route to the internet must not be told its panel is up to
-        date on the strength of never having looked.
+        date on the strength of never having looked. `None` as well for a
+        panel that is not on the board it was added as: what is published for
+        that board says nothing about this panel.
         """
-        if not self._index.loaded:
+        if not self._index.loaded or not self._board_matches:
             return None
         offer = self._offer
         return offer.version if offer is not None else self.installed_version
@@ -226,12 +246,15 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
         Held back by the contract check is the one case that would otherwise
         look like a bug: the installer page shows a newer version, and Home
         Assistant offers nothing. The answer is that the integration has to
-        be upgraded first, and this is where it says so.
+        be upgraded first, and this is where it says so. A panel on another
+        board than it was added as is not that case, and upgrading would not
+        help it; `compatibility.py` raises its issue.
         """
         attributes: dict[str, object] = {"installer_url": INSTALLER_URL}
-        if not self._index.loaded or not self._index.releases:
+        releases = self._index.releases(self._board)
+        if not self._index.loaded or not releases or not self._board_matches:
             return attributes
-        newest = self._index.releases[0]
+        newest = releases[0]
         offer = self._offer
         if offer is None and newest.version != self.installed_version:
             attributes["held_back_version"] = newest.version
@@ -243,10 +266,12 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
 
         The dialog is the last thing read before an install, and a panel built
         with ESPHome needs something the others do not. Which of the two this
-        is cannot be told from here, so the text asks.
+        is cannot be told from here, so the text asks — except on a board
+        ESPHome Device Builder has no package for, where there is nothing to
+        ask and the instructions would lead nowhere.
         """
         offer = self._offer
-        if offer is None:
+        if offer is None or not self._esphome_package:
             return None
         return esphome_build_notes(
             installed_version=self.installed_version or "",
@@ -275,6 +300,15 @@ class PanelFirmwareUpdate(PanelEntity, UpdateEntity):
         time it polls — which also means a panel that is asleep, or off the
         network, installs when it comes back rather than losing the request.
         """
+        status = self._panel.status
+        if status.names_a_build and not self._board_matches:
+            reported = status.board or "none"
+            raise HomeAssistantError(
+                "This panel was added as the wrong device type, so no "
+                f"firmware can be installed on it: its board is {self._board} "
+                f"by that type and {reported} by its own report. Settings → "
+                "System → Repairs says how to add it again."
+            )
         offer = self._offer
         if offer is None:
             raise HomeAssistantError(

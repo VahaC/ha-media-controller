@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esphome/core/component.h"
+#include "esphome/core/defines.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/preferences.h"
 #include "esphome/components/web_server_base/web_server_base.h"
@@ -31,24 +32,24 @@
  * clients/t560/src/panel_grid.h.
  *
  * **This component knows nothing about Home Assistant.** It never builds a
- * URL, never holds the token, and never performs a call. The four things it
- * needs from the other side of the wire — back a layout up, fetch the backup
- * again, write a skin, redraw the page — are `std::function`s the firmware
- * YAML installs at boot, and every one of them lands in a `cmd_` script
- * there. That is the same seam media-controller-ui.yaml describes, kept for
+ * URL, never holds the token, and never performs a call. The six things it
+ * needs from outside — back a layout up, fetch the backup again, write a
+ * skin, write a card's name and icon, fetch a picture, redraw the page — are
+ * `std::function`s the firmware YAML installs at boot, and whatever crosses
+ * the wire does it in a script there. That is the same seam media-controller-ui.yaml describes, kept for
  * the same reason: what talks to Home Assistant lives in one half only.
  *
  * **There is no authentication on the web server.** That is a deliberate
  * decision and it is the reason for the shape of the API:
  *
- * - there are exactly eight routes and not one of them is a general proxy to
+ * - there are exactly ten routes and not one of them is a general proxy to
  *   Home Assistant. Nothing here can read a state, call an arbitrary service,
  *   or reach an entity the device does not already draw. The worst an
- *   unauthenticated caller can do is rearrange the room page of one device
- *   and ask Home Assistant for a skin this device already offers. The one
- *   route that takes a name from the caller — the skin preview — compares it
- *   with the skins registered at codegen time and never builds a path out of
- *   it;
+ *   unauthenticated caller can do is rearrange the room page of one device,
+ *   rename a card on it or change its icon, and ask Home Assistant for a skin
+ *   this device already offers. Two routes take a name from the caller in
+ *   their path, the skin preview and the card picture. Each compares it with
+ *   what the device already holds and never builds a path out of it;
  * - the registry is served from the payload the device has already parsed, so
  *   a request here never becomes a request to Home Assistant;
  * - the device's Home Assistant token never leaves it and is never readable
@@ -64,20 +65,48 @@
 
 namespace esphome::media_controller_grid {
 
-/* Eight columns of sixty pixels each, over the whole 480x480 screen. The size
+/* How many cells a grid has. The board decides, in the options of
+ * `media_controller_grid:`; what is below is the 480x480 panel's, and the
+ * default.
+ *
+ * Eight columns of sixty pixels each, over the whole 480x480 screen. The size
  * is not a preference: a cell has to divide the screen exactly, and 60 is the
  * largest square that does it in a useful number of columns. It is also why
  * the grid page carries no header and no hint — with them the work area is
  * about 405 px and a row collapses to 50. */
-static const uint8_t GRID_COLUMNS = 8;
-static const uint8_t GRID_ROWS = 8;
-static const uint16_t GRID_CELL_PX = 60;
+struct GridSize {
+  uint8_t columns;
+  uint8_t rows;
+};
+static const GridSize DEFAULT_GRID = {8, 8};
+static const uint16_t DEFAULT_CELL_PX = 60;
+
+/* What the cards of that panel are written in: the text, and the two sizes a
+ * value is drawn large in. The same three fonts are other sizes on another
+ * board, and the editor has to know them to draw a card the way the panel
+ * does. */
+static const uint8_t DEFAULT_TEXT_PX = 16;
+static const uint8_t DEFAULT_VALUE_PX = 30;
+static const uint8_t DEFAULT_LARGE_VALUE_PX = 36;
 
 /* One card per cell at the smallest size, which is also the `entity_limit` of
- * the `esp32_s3_panel` profile. The two agree on purpose: a registry larger
- * than the grid could not be laid out, and a grid larger than the registry
- * would have nothing to put in it. */
-static const uint8_t MAX_CARDS = GRID_COLUMNS * GRID_ROWS;
+ * the board's profile. The two agree on purpose: a registry larger than the
+ * grid could not be laid out, and a grid larger than the registry would have
+ * nothing to put in it.
+ *
+ * A define and not a setter, because the NVS blobs below are sized on it. */
+#ifndef MEDIA_CONTROLLER_GRID_MAX_CARDS
+#define MEDIA_CONTROLLER_GRID_MAX_CARDS 64
+#endif
+static const uint8_t MAX_CARDS = MEDIA_CONTROLLER_GRID_MAX_CARDS;
+
+/* A screen that is not square is arranged twice, once for each way it can
+ * hang. A square one has a single arrangement, and it is the first of these. */
+enum Orientation : uint8_t {
+  LANDSCAPE = 0,
+  PORTRAIT = 1,
+};
+static const uint8_t ORIENTATIONS = 2;
 
 /* How many days after today a weather block keeps. The card draws as many
  * rows as it has room for, up to this; a day that reports no low still
@@ -148,7 +177,9 @@ struct Card {
   uint32_t rid;
   uint8_t cell;   /* x in the high nibble, y in the low nibble */
   uint8_t span;   /* width in the high nibble, height in the low nibble */
-  uint8_t icon;   /* 0 draws the domain's own artwork; otherwise 1-based */
+  uint8_t icon;   /* 0 draws the domain's own artwork; otherwise 1-based.
+                   * Always 0 on a panel with two arrangements: see
+                   * Arrangement. */
   uint8_t flags;  /* reserved; written as zero and ignored on read */
 
   uint8_t x() const { return this->cell >> 4; }
@@ -169,6 +200,30 @@ struct LayoutBlob {
   uint8_t count;
   Card cards[MAX_CARDS];
 } __attribute__((packed));
+
+/* Which registry elements a panel with two arrangements has already found
+ * places for. Without it, an element with no card could be a new one or one
+ * whose card somebody removed, and only the first is to be placed. */
+struct KnownBlob {
+  uint8_t version;
+  uint8_t count;
+  uint8_t reserved[2];
+  uint32_t rids[MAX_CARDS];
+} __attribute__((packed));
+
+/* Where the cards are for one way of hanging the panel.
+ *
+ * What is here is what belongs to a *place*: the cell, the span, and nothing
+ * else. What belongs to the *card* — its name and its icon — is in Home
+ * Assistant's registry under the same rid, so two arrangements cannot
+ * disagree about it. The one exception is an icon name written by an editor
+ * older than that registry field. No such editor ever ran on a panel with two
+ * arrangements, so there it is neither read nor written. */
+struct Arrangement {
+  GridSize size;
+  std::vector<Card> cards;
+  ESPPreferenceObject pref;
+};
 
 /* One registry element, as this device needs it. Only what a card draws or
  * addresses is kept: the payload also carries colour-temperature bounds, and
@@ -492,6 +547,19 @@ class MediaControllerGrid final : public AsyncWebHandler, public Component {
   float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
 
   void set_port(uint16_t port) { this->port_ = port; }
+  /* The board's geometry. Called from generated code before setup(), and
+   * never after it, so none of this needs the lock. */
+  void set_grid(uint8_t columns, uint8_t rows) { this->arrangements_[LANDSCAPE].size = {columns, rows}; }
+  void set_portrait_grid(uint8_t columns, uint8_t rows) {
+    this->arrangements_[PORTRAIT].size = {columns, rows};
+    this->has_portrait_ = true;
+  }
+  void set_cell(uint16_t cell) { this->cell_ = cell; }
+  void set_text_sizes(uint8_t text, uint8_t value, uint8_t large_value) {
+    this->text_px_ = text;
+    this->value_px_ = value;
+    this->large_value_px_ = large_value;
+  }
   void set_icon_preview_base(const std::string &url) {
     LockGuard guard{this->lock_};
     this->icon_preview_base_ = url;
@@ -515,9 +583,12 @@ class MediaControllerGrid final : public AsyncWebHandler, public Component {
    * static picture and not a live preview: drawing one would mean a second
    * implementation of every skin, in JavaScript, kept in step with
    * media-controller-ui.yaml by hand. A skin registered with no picture is
-   * still offered; the editor falls back to its name. */
-  void set_preview(const char *skin, const uint8_t *data, size_t size) {
-    this->previews_.push_back(Preview{skin, data, size});
+   * still offered; the editor falls back to its name.
+   *
+   * It is named after the skin, and after the orientation too on a panel that
+   * has two: `classic`, or `classic-portrait`. */
+  void set_preview(const char *name, const uint8_t *data, size_t size) {
+    this->previews_.push_back(Preview{name, data, size});
   }
 
   // ------------------------------------------------------------ the seam
@@ -620,10 +691,22 @@ class MediaControllerGrid final : public AsyncWebHandler, public Component {
 
   // ---------------------------------------------------------- the layout
 
-  const std::vector<Card> &cards() const { return this->cards_; }
-  /* The layout document, in the format the editor and the backup endpoint
-   * share with the T560 panel. */
+  /* The arrangement on screen, and the grid it is on. */
+  const std::vector<Card> &cards() const { return this->arrangements_[this->active_].cards; }
+  uint16_t cell() const { return this->cell_; }
+  /* A length on a card, given as it is on a cell of 60 px, on this board's.
+   * What keeps a card's proportions when a cell is larger. */
+  int px(int length) const { return (length * this->cell_ + DEFAULT_CELL_PX / 2) / DEFAULT_CELL_PX; }
+  /* Follows the screen when it is turned. Returns whether that put another
+   * arrangement on it: half a turn does not, nothing does on a square screen,
+   * and then nothing here is touched. */
+  bool set_portrait(bool portrait);
+  /* The arrangement on screen as a document, in the format the editor shares
+   * with the T560 panel. */
   std::string layout_json() const;
+  /* What Home Assistant keeps a copy of: the same document, with the portrait
+   * arrangement inside it where there is one. */
+  std::string backup_json() const;
 
   // ----------------------------------------------------- state routing
   //
@@ -690,20 +773,47 @@ class MediaControllerGrid final : public AsyncWebHandler, public Component {
                   size_t total) override;
 
  protected:
-  /* Replaces the layout, writes it to flash, backs it up and redraws.
-   * Everything that changes the grid goes through here, so that no path can
-   * forget one of the four. */
-  void adopt_(std::vector<Card> &&cards, bool backup);
-  void save_to_flash_();
-  void load_from_flash_();
-  /* Reads a layout document. Returns false and fills `error` when the
-   * document itself is unusable; `dropped` receives how many cards were
-   * discarded for not fitting or for overlapping one already placed. */
-  bool parse_layout_(const std::string &document, std::vector<Card> *out, uint16_t *dropped,
-                     std::string *error) const;
+  /* What one layout document said. */
+  struct ParsedLayout {
+    std::vector<Card> cards[ORIENTATIONS];
+    /* Which way the panel hung when the document was read from it; empty when
+     * it does not say. */
+    std::string orientation;
+    /* How many cards were discarded for not fitting or for overlapping one
+     * already placed. */
+    uint16_t dropped{0};
+  };
+
+  /* Replaces one arrangement, writes it to flash, backs it up and redraws.
+   * Every change a person makes goes through here, so that no path can forget
+   * one of the four. */
+  void adopt_(Orientation which, std::vector<Card> &&cards, bool backup);
+  /* The first two of those four. */
+  void store_(Orientation which, std::vector<Card> &&cards);
+  /* Brings both arrangements in line with a registry that changed: an element
+   * that is new gets a place in each, and one that is gone leaves each. Only
+   * for a panel that has two; a square one keeps the cards of a gone element
+   * and leaves a new one to its editor, as it always has. */
+  void follow_registry_();
+  /* Takes out the cards whose element the registry no longer has. */
+  void drop_gone_(std::vector<Card> *cards) const;
+  void save_to_flash_(Orientation which);
+  bool load_from_flash_(Orientation which);
+  void save_known_();
+  void load_known_();
+  /* Reads the arrangement of `which` out of a document the editor sent, or
+   * everything out of a backup. Returns false and fills `error` when the
+   * document itself is unusable. */
+  bool parse_layout_(const std::string &document, Orientation which, ParsedLayout *out, std::string *error) const;
+  bool parse_backup_(const std::string &document, ParsedLayout *out, std::string *error) const;
+  void read_cards_(JsonObject source, Orientation which, ParsedLayout *out) const;
+  void write_arrangement_(JsonObject target, Orientation which) const;
   /* Whether this card may be placed: inside the grid, at least one cell in
    * each direction, and clear of every card already in `placed`. */
-  static bool can_place_(const std::vector<Card> &placed, const Card &card);
+  static bool can_place_(const std::vector<Card> &placed, const Card &card, const GridSize &grid);
+  /* The first free place for a card that has none: the default size where
+   * there is room for it, a single cell where there is not. */
+  static bool find_place_(const std::vector<Card> &placed, const GridSize &grid, Card *card);
   /* Every registry element as a 2x2 card, in registry order. This is what the
    * device draws before anybody has opened the editor, so that it is useful
    * the moment it is configured in Home Assistant rather than after a second,
@@ -732,15 +842,24 @@ class MediaControllerGrid final : public AsyncWebHandler, public Component {
   /* One skin's picture in flash. Both are fixed at codegen time and never
    * written at runtime, so neither needs the lock below. */
   struct Preview {
-    std::string skin;
+    std::string name;
     const uint8_t *data;
     size_t size;
   };
   std::vector<Preview> previews_;
 
   std::vector<Entry> entries_;
-  std::vector<Card> cards_;
-  ESPPreferenceObject pref_;
+  Arrangement arrangements_[ORIENTATIONS]{{DEFAULT_GRID, {}, {}}, {DEFAULT_GRID, {}, {}}};
+  bool has_portrait_{false};
+  /* The one on screen. */
+  Orientation active_{LANDSCAPE};
+  uint16_t cell_{DEFAULT_CELL_PX};
+  uint8_t text_px_{DEFAULT_TEXT_PX};
+  uint8_t value_px_{DEFAULT_VALUE_PX};
+  uint8_t large_value_px_{DEFAULT_LARGE_VALUE_PX};
+  /* The rids of KnownBlob. */
+  std::vector<uint32_t> known_;
+  ESPPreferenceObject known_pref_;
   /* The card a finger is on, for hold_card above. Written and read on the
    * main loop only — the touch handler and the poll are both on it — so they
    * need none of the locking the server task's fields do. */

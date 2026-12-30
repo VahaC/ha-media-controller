@@ -266,6 +266,16 @@ def render_room_states(hass: Any, entries: Iterable[Any]) -> dict[str, list[Any]
     return states
 
 
+def player_is_playing(state: str | None) -> bool:
+    """Return whether a media player in this state is playing.
+
+    `state` is None for a player that does not exist. Only `playing` counts:
+    a panel keeps its display on for this, so a player that is unavailable,
+    or gone since it was renamed, must not read as one that never stopped.
+    """
+    return state == "playing"
+
+
 def migrate_v3_section(
     section: Mapping[str, Any] | None,
     dead_keys: Iterable[str],
@@ -393,6 +403,10 @@ class ClientConfigPayload:
     # client ignores it, the way it ignores settings and commands it has no
     # use for. Omitted for a source, which draws nothing.
     room_states: Mapping[str, Any] | None = None
+    # Panels only. Whether `player_entity` is playing, for a client's screen
+    # timeout, which runs on every page while the player itself is polled only
+    # on the ones that draw it.
+    player_playing: bool | None = None
 
     def as_attributes(self) -> dict[str, Any]:
         """Return the Home Assistant attributes of a config sensor.
@@ -402,7 +416,8 @@ class ClientConfigPayload:
         bootstrap.
 
         A block this entry has no use for is left out altogether, so a source
-        never carries `entities`, `settings`, `commands` or `room_states`.
+        never carries `entities`, `settings`, `commands`, `room_states` or
+        `player_playing`.
         """
         payload: dict[str, Any] = {
             "profile": self.profile,
@@ -432,6 +447,10 @@ class ClientConfigPayload:
         # other panel-only key here is: an entry with no registry is not one.
         if self.entities is not None and self.skin_select_entity:
             payload["skin_select"] = self.skin_select_entity
+        # Also after the revision: the tablet restarts when that moves, and
+        # pausing a song must not restart anything.
+        if self.entities is not None and self.player_playing is not None:
+            payload["player_playing"] = self.player_playing
         if self.settings is not None:
             payload["settings"] = dict(self.settings)
         # Outside the revision, like settings: a colour is restyled onto

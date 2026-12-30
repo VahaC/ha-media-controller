@@ -1,0 +1,28 @@
+# Media Controller — factory firmware for the Waveshare ESP32-S3-Touch-LCD-4.3
+#
+# The same impersonal image as media-controller-factory.yaml, for other
+# hardware. That file is included whole and explains everything it does; what
+# is here is only what tells the two images apart, so that a change to how a
+# shipped panel gets its Wi-Fi, or how it is updated, is made once.
+
+substitutions:
+  # What a panel is called before it has been given a name, and the directory
+  # ESPHome builds in, which is why it cannot be the other image's.
+  device_name: media-controller-43
+
+  # See the same two in media-controller-paired.yaml.
+  board: waveshare-s3-touch-lcd-4.3
+  panel_profile: esp32_s3_panel_43
+
+packages:
+  factory: !include media-controller-factory.yaml
+
+esphome:
+  project:
+    name: media_controller.esp32s3_factory_43
+    version: "${firmware_version}"
+
+# `logger: hardware_uart: UART0` in the included file is right here too, for a
+# different reason. This board has two USB-C connectors, and the one marked
+# UART is behind a serial bridge on UART0. That is the one to flash from: the
+# other is the chip's own USB, where Improv would hear nothing.

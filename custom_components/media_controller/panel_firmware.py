@@ -29,7 +29,7 @@ So the authenticated half and the download are separated:
   `panel_card.py`. It answers only the panel whose token it is, and only
   about that panel's own pending build. It hands back a single-use nonce;
 * the **image** route is unauthenticated by necessity and guarded by that
-  nonce alone: one panel, one version, one use, five minutes. The nonce is
+  nonce alone: one panel, one build, one use, five minutes. The nonce is
   not the token and grants nothing else, so this does not put a credential
   in a URL, and the route serves exactly one thing — an image Home Assistant
   has already downloaded and verified for that panel. It is not a proxy: no
@@ -39,6 +39,12 @@ Nothing is ever downloaded because a device asked. The image is fetched when
 a person presses Install in Home Assistant, verified there, and only then is
 the panel told a version is waiting. A panel that asks for a manifest with no
 pending build is told there is nothing, and no traffic leaves the house.
+
+**A build is a board and a version.** Both ESP32 boards are released under
+one number, so nothing here is looked up by version alone: the board comes
+from the profile of the panel's config entry, and never from a request. A
+panel whose own report names another board is given nothing at any step; see
+`board_matches`.
 
 The rules — which build is newer, which is compatible, and what a nonce
 permits — are in `firmware_release.py`, which has no Home Assistant imports
@@ -77,10 +83,12 @@ from .firmware_release import (
     NONCE_LENGTH,
     FirmwareRelease,
     NonceStore,
+    board_matches,
     read_index,
     select_release,
 )
-from .panel_state import UPDATE_TIMEOUT_SECONDS
+from .panel_state import UPDATE_TIMEOUT_SECONDS, PanelStatus
+from .profiles import FIRMWARE_BOARDS
 from .status import STATUS_UNKNOWN_PANEL, STATUS_WRONG_PANEL, async_resolve_panel
 
 _LOGGER = logging.getLogger(__name__)
@@ -91,6 +99,7 @@ IMAGE_URL = "/api/media_controller/panel_firmware/{panel_id}/{nonce}"
 STATUS_OK = "ok"
 STATUS_UP_TO_DATE = "up_to_date"
 STATUS_NOT_READY = "not_ready"
+STATUS_WRONG_BOARD = "wrong_board"
 STATUS_UNKNOWN_NONCE = "unknown_nonce"
 
 # The image is a firmware, not a document, and must not be sniffed as one.
@@ -135,19 +144,22 @@ class FirmwareIndex:
     """What the installer site publishes, and the images taken from it.
 
     One per Home Assistant installation. Every panel reads the same index,
-    and two panels updating to the same build download it once.
+    and two panels of one board updating to the same build download it once.
     """
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Prepare the index without fetching anything."""
         self._hass = hass
-        self.releases: tuple[FirmwareRelease, ...] = ()
+        # By board, and only for the boards a profile names: a section this
+        # integration has no panel for is never read.
+        self._releases: dict[str, tuple[FirmwareRelease, ...]] = {}
         # Whether the index has ever been read successfully. Until it has,
         # "no update" means "not asked yet" rather than "up to date", and the
         # update entity says so instead of claiming a panel is current.
         self.loaded = False
         self.nonces = NonceStore()
-        self._images: dict[str, PreparedImage] = {}
+        # By board and version, because a version alone is two images.
+        self._images: dict[tuple[str, str], PreparedImage] = {}
         self._listeners: list[Any] = []
         self._lock = asyncio.Lock()
         # When the index was last asked for -- asked, not read successfully,
@@ -198,9 +210,11 @@ class FirmwareIndex:
             _LOGGER.debug("Could not read the firmware release index: %s", err)
             return
 
-        releases = read_index(document)
-        changed = releases != self.releases or not self.loaded
-        self.releases = releases
+        releases = {
+            board: read_index(document, board) for board in FIRMWARE_BOARDS
+        }
+        changed = releases != self._releases or not self.loaded
+        self._releases = releases
         self.loaded = True
         if changed:
             self._notify()
@@ -227,16 +241,22 @@ class FirmwareIndex:
                 return
             await self.async_refresh()
 
-    def offer(
-        self,
-        installed_version: str,
-        panel_contract: int,
-    ) -> FirmwareRelease | None:
-        """Return the build a panel in this state should be offered."""
+    def releases(self, board: str) -> tuple[FirmwareRelease, ...]:
+        """Return what is published for one board, newest first."""
+        return self._releases.get(board, ())
+
+    def offer(self, board: str, status: PanelStatus) -> FirmwareRelease | None:
+        """Return the build a panel added as this board should be offered.
+
+        `status` is the panel's own report, and all three things read out of
+        it can hold a build back: the board, the version and the contract.
+        """
+        if not board_matches(board, status.board):
+            return None
         return select_release(
-            self.releases,
-            installed_version=installed_version,
-            panel_contract=panel_contract,
+            self.releases(board),
+            installed_version=status.app_version,
+            panel_contract=status.contract_version,
             integration_contract=CONTRACT_VERSION,
         )
 
@@ -255,9 +275,10 @@ class FirmwareIndex:
         HTTP update verifies MD5 and nothing else, so this makes the device's
         check a check against what Home Assistant actually holds.
         """
+        key = (release.board, release.version)
         async with self._lock:
             self._evict()
-            if (prepared := self._images.get(release.version)) is not None:
+            if (prepared := self._images.get(key)) is not None:
                 if prepared.release == release:
                     return prepared
 
@@ -300,18 +321,19 @@ class FirmwareIndex:
                 ).hexdigest(),
                 prepared_at=time.monotonic(),
             )
-            self._images[release.version] = prepared
+            self._images[key] = prepared
             _LOGGER.debug(
-                "Firmware %s is verified and ready (%d bytes)",
+                "Firmware %s for %s is verified and ready (%d bytes)",
                 release.version,
+                release.board,
                 len(payload),
             )
             return prepared
 
-    def prepared(self, version: str) -> PreparedImage | None:
-        """Return a verified image already held, or None."""
+    def prepared(self, board: str, version: str) -> PreparedImage | None:
+        """Return a verified image already held for one board, or None."""
         self._evict()
-        return self._images.get(version)
+        return self._images.get((board, version))
 
     def _evict(self) -> None:
         """Drop images nobody can still be collecting.
@@ -321,9 +343,9 @@ class FirmwareIndex:
         megabytes has no business staying in memory.
         """
         now = time.monotonic()
-        for version, image in list(self._images.items()):
+        for key, image in list(self._images.items()):
             if now - image.prepared_at > UPDATE_TIMEOUT_SECONDS:
-                del self._images[version]
+                del self._images[key]
 
 
 async def _read_bounded(response: Any) -> bytes:
@@ -375,9 +397,10 @@ class PanelFirmwareManifestView(HomeAssistantView):
         """Return the pending build for the panel this token belongs to.
 
         A panel asks only after it has read an `update` command naming a
-        version, so the answer is about that version and no other. Anything
-        else — no pending update, a different version, an image that is no
-        longer held — is "nothing to do", never a different build.
+        version, so the answer is about that version, for the board its entry
+        says it is, and no other. Anything else — no pending update, a
+        different version, an image that is no longer held — is "nothing to
+        do", never a different build.
         """
         registration, error = async_resolve_panel(self._hass, request, panel_id)
         if error == STATUS_WRONG_PANEL:
@@ -389,25 +412,45 @@ class PanelFirmwareManifestView(HomeAssistantView):
         if not wanted:
             return self.json({"status": STATUS_UP_TO_DATE})
 
+        reported = registration.state.status.board
+        if not board_matches(registration.board, reported):
+            _LOGGER.warning(
+                "Refused firmware %s to panel %s: it was added as board %s "
+                "and reports %s",
+                wanted,
+                panel_id,
+                registration.board or "none",
+                reported or "none",
+            )
+            return self.json({"status": STATUS_WRONG_BOARD}, status_code=409)
+
         index = async_firmware_index(self._hass)
-        prepared = index.prepared(wanted)
+        prepared = index.prepared(registration.board, wanted)
         if prepared is None:
             # The image is fetched and verified when Install is pressed, so
             # this means the window has closed or Home Assistant restarted.
             # The panel is told to do nothing rather than handed a build
             # nobody has checked.
             _LOGGER.debug(
-                "Panel %s asked for firmware %s, which is no longer held",
+                "Panel %s asked for firmware %s for %s, which is no longer "
+                "held",
                 panel_id,
                 wanted,
+                registration.board,
             )
             return self.json({"status": STATUS_NOT_READY}, status_code=503)
 
-        nonce = index.nonces.issue(panel_id, prepared.release.version)
+        nonce = index.nonces.issue(
+            panel_id, prepared.release.board, prepared.release.version
+        )
         return self.json(
             {
                 "status": STATUS_OK,
                 "version": prepared.release.version,
+                # What the panel checks before it fetches anything: it knows
+                # its own board, and a digest cannot tell it that an intact
+                # image is for a display it does not have.
+                "board": prepared.release.board,
                 "contract_version": prepared.release.contract_version,
                 "size": len(prepared.payload),
                 # ESPHome's HTTP update verifies MD5. The SHA-256 is what
@@ -450,8 +493,8 @@ class PanelFirmwareImageView(HomeAssistantView):
         """Return the image this nonce permits, and spend the nonce.
 
         The order is the whole of the guard: the nonce is resolved first, and
-        the panel and the version come out of what it recorded when it was
-        issued. Nothing in the request decides what is served.
+        the panel, the board and the version come out of what it recorded when
+        it was issued. Nothing in the request decides what is served.
         """
         if len(nonce) != NONCE_LENGTH:
             return self.json(
@@ -472,20 +515,32 @@ class PanelFirmwareImageView(HomeAssistantView):
 
         # A panel whose entry has been unloaded — removed, or its token
         # revoked and the entry taken down with it — is offered nothing, the
-        # same way it is offered nothing by every other endpoint here.
+        # same way it is offered nothing by every other endpoint here. So is
+        # one that was removed and added again as another kind of panel while
+        # its nonce was still live: what that nonce permits is an image for
+        # the board it is no longer said to be. And so is one that has named
+        # another board itself since the manifest was answered.
         panels = self._hass.data.get(DOMAIN, {}).get(DATA_PANELS, {})
-        if panel_id not in panels:
+        registration = panels.get(panel_id)
+        if (
+            registration is None
+            or registration.board != permitted.board
+            or not board_matches(
+                registration.board, registration.state.status.board
+            )
+        ):
             return self.json(
                 {"status": STATUS_UNKNOWN_PANEL}, status_code=404
             )
 
-        prepared = index.prepared(permitted.version)
+        prepared = index.prepared(permitted.board, permitted.version)
         if prepared is None:
             return self.json({"status": STATUS_NOT_READY}, status_code=503)
 
         _LOGGER.info(
-            "Serving firmware %s (%d bytes) to panel %s",
+            "Serving firmware %s for %s (%d bytes) to panel %s",
             prepared.release.version,
+            prepared.release.board,
             len(prepared.payload),
             panel_id,
         )

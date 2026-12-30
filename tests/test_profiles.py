@@ -555,6 +555,81 @@ class ProfileTests(unittest.TestCase):
             profiles.ESP32_S3_PANEL,
         )
 
+    def test_the_43_inch_board_draws_what_the_square_one_does(self) -> None:
+        # The same firmware on another display: what a person can do with a
+        # card does not change with its size.
+        square = profiles.ESP32_S3_PANEL
+        wide = profiles.ESP32_S3_PANEL_43
+        for name in (
+            "skins",
+            "rotations",
+            "controls",
+            "update_kind",
+            "has_theme",
+            "reports_diagnostics",
+            "accepts_push",
+            "screen_off_while_playing",
+        ):
+            with self.subTest(field=name):
+                self.assertEqual(getattr(wide, name), getattr(square, name))
+
+    def test_what_the_43_inch_board_has_of_its_own(self) -> None:
+        profile = profiles.ESP32_S3_PANEL_43
+        self.assertEqual(profile.slug, "esp32_s3_panel_43")
+        self.assertEqual(profile.name, 'ESP32-S3 panel 4.3"')
+        self.assertEqual(profile.board, "waveshare-s3-touch-lcd-4.3")
+        self.assertEqual(profile.entity_limit, 60)
+        self.assertFalse(profile.can_dim)
+        self.assertFalse(profile.esphome_package)
+
+    def test_the_two_older_panels_are_what_they_were(self) -> None:
+        square = profiles.ESP32_S3_PANEL
+        self.assertEqual(square.slug, "esp32_s3_panel")
+        self.assertEqual(square.board, "esp32-s3-4848s040")
+        self.assertTrue(square.can_dim)
+        self.assertTrue(square.esphome_package)
+        self.assertTrue(profiles.T560.can_dim)
+        self.assertEqual(profiles.T560.board, "")
+
+    def test_the_43_inch_slug_resolves(self) -> None:
+        self.assertIn(profiles.ESP32_S3_PANEL_43, profiles.PANEL_PROFILES)
+        self.assertIs(
+            profiles.panel_profile("esp32_s3_panel_43"),
+            profiles.ESP32_S3_PANEL_43,
+        )
+
+    def test_a_board_belongs_to_one_profile(self) -> None:
+        # Exactly the clients updated from Home Assistant have one, and two
+        # sharing one would be offered each other's firmware.
+        for profile in profiles.PROFILES.values():
+            with self.subTest(profile=profile.slug):
+                self.assertEqual(
+                    bool(profile.board),
+                    profile in profiles.PANEL_PROFILES
+                    and profile.update_kind == profiles.UPDATE_KIND_FIRMWARE,
+                )
+        self.assertEqual(
+            profiles.FIRMWARE_BOARDS,
+            ("esp32-s3-4848s040", "waveshare-s3-touch-lcd-4.3"),
+        )
+
+    def test_a_reported_board_leads_to_its_profile(self) -> None:
+        for profile in (profiles.ESP32_S3_PANEL, profiles.ESP32_S3_PANEL_43):
+            self.assertIs(profiles.profile_for_board(profile.board), profile)
+        # A tablet has no board, so naming none must not lead to it.
+        for board in ("", "some-other-board"):
+            self.assertIsNone(profiles.profile_for_board(board))
+
+    def test_the_boards_are_the_ones_the_index_is_read_for(self) -> None:
+        # The slug of the 480x480 board is written in both modules, because
+        # neither imports the other.
+        source = MODULE_PATH.with_name("firmware_release.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            f'TOP_LEVEL_BOARD = "{profiles.ESP32_S3_PANEL.board}"', source
+        )
+
     def test_t560_keeps_the_full_control_set(self) -> None:
         self.assertEqual(profiles.T560.entity_limit, 100)
         controls = profiles.limit_controls(
@@ -598,6 +673,8 @@ class ProfileTests(unittest.TestCase):
         self.assertIs(profiles.panel_profile("source"), profiles.T560)
         self.assertIs(profiles.panel_profile("esp32_s3"), profiles.T560)
         self.assertIs(profiles.panel_profile("t560"), profiles.T560)
+        # And one from an integration newer than this one.
+        self.assertIs(profiles.panel_profile("esp32_s3_panel_9"), profiles.T560)
 
 
 if __name__ == "__main__":
@@ -624,6 +701,13 @@ class SkinTests(unittest.TestCase):
         self.assertEqual(profiles.ESP32_S3_PANEL.rotations, (0, 90, 180, 270))
         self.assertEqual(profiles.SOURCE.rotations, ())
 
+    def test_what_each_panel_does_during_playback_on_its_own(self) -> None:
+        # What the firmware and the tablet's button handler do while the
+        # payload carries no choice. The switch only repeats it.
+        self.assertTrue(profiles.T560.screen_off_while_playing)
+        self.assertFalse(profiles.ESP32_S3_PANEL.screen_off_while_playing)
+        self.assertFalse(profiles.ESP32_S3_PANEL_43.screen_off_while_playing)
+
     def test_a_client_does_not_know_another_client_s_layouts(self) -> None:
         self.assertTrue(profiles.T560.knows_skin("cassette"))
         self.assertFalse(profiles.T560.knows_skin("cover_card"))
@@ -642,12 +726,12 @@ class UpdateKindTests(unittest.TestCase):
 
     ISSUES = ("panel_contract_outdated", "panel_never_reported")
 
-    def _strings(self) -> dict:
+    def _strings(self, name: str = "strings.json") -> dict:
         path = (
             Path(__file__).parents[1]
             / "custom_components"
             / "media_controller"
-            / "strings.json"
+            / name
         )
         return json.loads(path.read_text(encoding="utf-8"))["issues"]
 
@@ -663,14 +747,30 @@ class UpdateKindTests(unittest.TestCase):
 
     def test_every_panel_has_both_repair_texts(self) -> None:
         """A new profile must not leave a raw translation key on screen."""
+        for name in ("strings.json", "translations/en.json"):
+            issues = self._strings(name)
+            for profile in profiles.PANEL_PROFILES:
+                for issue in self.ISSUES:
+                    key = f"{issue}_{profile.issue_kind}"
+                    with self.subTest(file=name, key=key):
+                        self.assertIn(key, issues)
+                        self.assertTrue(issues[key]["title"])
+                        self.assertTrue(issues[key]["description"])
+
+    def test_the_older_panels_keep_their_wording(self) -> None:
+        self.assertEqual(profiles.T560.issue_kind, "tablet")
+        self.assertEqual(profiles.ESP32_S3_PANEL.issue_kind, "firmware")
+
+    def test_only_a_board_with_a_package_is_sent_to_esphome(self) -> None:
         issues = self._strings()
-        for profile in profiles.PANEL_PROFILES:
+        for profile in (profiles.ESP32_S3_PANEL, profiles.ESP32_S3_PANEL_43):
             for issue in self.ISSUES:
-                key = f"{issue}_{profile.update_kind}"
-                with self.subTest(key=key):
-                    self.assertIn(key, issues)
-                    self.assertTrue(issues[key]["title"])
-                    self.assertTrue(issues[key]["description"])
+                text = issues[f"{issue}_{profile.issue_kind}"]["description"]
+                with self.subTest(profile=profile.slug, issue=issue):
+                    self.assertEqual(
+                        "esphome" in text.lower(), profile.esphome_package
+                    )
+                    self.assertIn("{installer_url}", text)
 
     def test_the_repair_texts_use_only_offered_placeholders(self) -> None:
         # Every one of these is passed by async_update_panel_issue in
@@ -683,6 +783,14 @@ class UpdateKindTests(unittest.TestCase):
             "integration_contract",
             "installer_url",
         }
+        # And these by the issue of a panel added as the wrong device type.
+        offered_by_the_board_issue = {
+            "name",
+            "device_type",
+            "reported_board",
+            "firmware",
+            "right_type",
+        }
         for key, issue in self._strings().items():
             with self.subTest(key=key):
                 used = set(
@@ -691,4 +799,28 @@ class UpdateKindTests(unittest.TestCase):
                     for _, field, _, _ in string.Formatter().parse(text)
                     if field
                 )
-                self.assertTrue(used <= offered, used - offered)
+                allowed = (
+                    offered_by_the_board_issue
+                    if key.startswith("panel_wrong_board")
+                    else offered
+                )
+                self.assertTrue(used <= allowed, used - allowed)
+
+    def test_the_wrong_board_texts_name_what_the_owner_needs(self) -> None:
+        needed = {
+            "panel_wrong_board": {
+                "device_type", "reported_board", "right_type",
+            },
+            "panel_wrong_board_not_named": {
+                "device_type", "firmware", "right_type",
+            },
+            "panel_wrong_board_unknown": {"device_type", "reported_board"},
+        }
+        strings = self._strings()
+        translated = self._strings("translations/en.json")
+        for key, names in needed.items():
+            with self.subTest(key=key):
+                self.assertEqual(strings[key], translated[key])
+                self.assertIn("{name}", strings[key]["title"])
+                for name in names:
+                    self.assertIn(f"{{{name}}}", strings[key]["description"])

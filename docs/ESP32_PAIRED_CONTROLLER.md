@@ -1,7 +1,10 @@
 # ESP32-S3 panel
 
-A touchscreen panel for Home Assistant and Music Assistant, built for the
-ESP32-S3 480x480 ST7701S + GT911 board commonly sold as `ESP32-S3-4848S040`.
+A touchscreen panel for Home Assistant and Music Assistant, for two ESP32-S3
+boards: the square 480x480 one commonly sold as `ESP32-S3-4848S040`, and the
+800x480 Waveshare ESP32-S3-Touch-LCD-4.3. See
+[Supported boards](#supported-boards) for how to tell them apart and what to
+buy.
 
 It is configured from Home Assistant rather than from a YAML file. You install
 it once with no entity IDs and no token; the device shows a six-digit code,
@@ -15,22 +18,61 @@ entity through it. Everything you see in Home Assistant comes from
 `media_controller`. See [Home Assistant, and no ESPHome](#home-assistant-and-no-esphome).
 
 **The recommended way to install it is a browser.** Open
-<https://vahac.github.io/ha-media-controller/>, plug the board into the same computer with a USB cable, and
-press Install. No ESPHome, no YAML, no `secrets.yaml`, and no account anywhere.
+<https://vahac.github.io/ha-media-controller/>, choose your board, plug it into
+the same computer with a USB cable, and press **Connect and install**. No
+ESPHome, no YAML, no `secrets.yaml`, and no account anywhere.
 See [The web installer](#the-web-installer) below.
 
 It is the same idea the [T560 panel](../clients/t560/README.md) already uses,
 and the same mechanism: both are paired, both hold a token Home Assistant
 minted for them, and both read the [contract](CONTRACT.md) over the REST API.
 
+## Supported boards
+
+| | ESP32-S3-4848S040 | Waveshare ESP32-S3-Touch-LCD-4.3 |
+| --- | --- | --- |
+| Screen | 4", 480x480 | 4.3", 800x480 |
+| Orientation | square, one layout | landscape or portrait, one layout for each |
+| Name on the back | contains `4848S040` | `ESP32-S3-LCD-4.3`, beside the Waveshare logo |
+| USB-C | one connector | two; use the one marked `UART` |
+| Backlight | dimmable | on or off |
+| Room grid | 8 x 8 | 10 x 6 in landscape, 6 x 10 in portrait |
+| Room controls | up to 64 | up to 60 |
+| Device type in Home Assistant | `ESP32-S3 panel` | `ESP32-S3 panel 4.3"` |
+| Installed from | the web installer, or an ESPHome package | the web installer |
+
+Both run the same firmware, built once per board, and everything in this
+document is true of both unless it names one. Each needs its own image: they
+carry the same chip, so a browser cannot tell them apart and an image of the
+wrong board installs without an error and leaves the screen dark. That does no
+harm. Install again with the right one.
+
+The firmware for the 4.3-inch board compiles and has not been run on hardware
+yet.
+
+There is no ESPHome Device Builder route for the 4.3-inch board. It is
+installed from the web installer and updated from Home Assistant.
+
+### Buying the 4.3-inch board
+
+Buy the **Touch** version: **ESP32-S3-Touch-LCD-4.3**, SKU **25948**, with the
+`N16R8` module, which has 16 MB of flash. The image does not start on a module
+with less.
+
+Waveshare sells the same board without a touchscreen as `ESP32-S3-LCD-4.3`, and
+the back does not tell the two apart: `ESP32-S3-LCD-4.3` is printed there on
+both. Look at the front. The Touch version is black glass to the edges; the
+other has a bare metal frame around the screen, and is of no use here.
+
 ## Which firmware to use
 
 There are two ways to install one firmware. **Start with the factory image**;
 the package build is for people who already run ESPHome and would rather keep
-this device beside their others.
+this device beside their others. It exists for the 480x480 board only.
 
 | | Factory image | [`media-controller-paired.yaml`](../firmware/media-controller-paired.yaml) |
 | --- | --- | --- |
+| Boards | both, one image each | ESP32-S3-4848S040 |
 | How you install it | a web page and a USB cable | ESPHome, from a package |
 | What you configure first | nothing | Wi-Fi and an address, in YAML |
 | Wi-Fi | typed into the installer page, over USB | `secrets.yaml` |
@@ -46,7 +88,12 @@ this device beside their others.
 The factory image and the paired package are the **same firmware**. The factory
 image is that firmware plus three things a shipped binary needs and a personal
 one does not: an empty address, Wi-Fi over USB and a recovery access point. See
-[firmware/media-controller-factory.yaml](../firmware/media-controller-factory.yaml).
+[firmware/media-controller-factory.yaml](../firmware/media-controller-factory.yaml),
+and
+[firmware/media-controller-factory-waveshare-4.3.yaml](../firmware/media-controller-factory-waveshare-4.3.yaml),
+which includes it and changes only what makes it the other board's. What is
+true of one board and not of the other is in
+[firmware/boards/](../firmware/boards).
 
 There used to be a third column here: `firmware/media-controller.yaml`, the
 classic firmware, which read nine entity IDs and a long-lived token out of
@@ -78,8 +125,8 @@ by.
 
 Nothing was lost from Home Assistant. The twelve appearance values became the
 `theme` block of the contract and are now `text.<panel>_color_*` and
-`number.<panel>_opacity_*` on the panel's own device; the seven diagnostics
-became the `diagnostics` block of the status report and are now
+`number.<panel>_opacity_*` on the panel's own device; the diagnostics became
+the `diagnostics` block of the status report and are now
 `sensor.<panel>_heap_free` and the rest. Both are described under
 [What Home Assistant gains](#what-home-assistant-gains).
 
@@ -89,18 +136,16 @@ Two things were lost from ESPHome, and both are honest losses:
   installer and updated from Home Assistant instead; see
   [Updating](#updating);
 - **the log stream in the ESPHome dashboard.** Logs still come out of UART0
-  over the USB-C port at 115200 baud, which is the same cable the device is
-  flashed with. `esphome logs firmware/media-controller-factory.yaml` reads
-  them over serial, and so does any terminal — `screen`, `picocom`, the
-  Arduino IDE's serial monitor. What is gone is reading them over the
-  network.
+  over the USB-C port the device is flashed through, at 115200 baud.
+  `esphome logs firmware/media-controller-factory.yaml` reads them over serial,
+  and so does any terminal — `screen`, `picocom`, the Arduino IDE's serial
+  monitor. What is gone is reading them over the network.
 
-ESPHome is still how the firmware is *built*. The image published by the
-installer is compiled by ESPHome in this repository's continuous integration,
-from [`media-controller-factory.yaml`](../firmware/media-controller-factory.yaml)
-and the package beside it. That is a maintainer's tool, in the same sense that
-a compiler is: it is not something a person installing a panel has to have,
-know about, or keep in step.
+ESPHome is still how the firmware is *built*. The images published by the
+installer are compiled by ESPHome in this repository's continuous integration,
+from the two factory files above and the package beside them. That is a
+maintainer's tool, in the same sense that a compiler is: it is not something a
+person installing a panel has to have, know about, or keep in step.
 
 ### Keeping a package build in the ESPHome dashboard
 
@@ -139,8 +184,9 @@ does stop is maintenance — the file is gone from this repository, so a
 `packages:` block that points at it no longer resolves once your ESPHome next
 refreshes the package.
 
-It is the same board. Install the factory image over USB from the web installer
-and the device becomes a paired panel, with everything in this document.
+It is the same board, the 480x480 one. Install its factory image over USB from
+the web installer and the device becomes a paired panel, with everything in
+this document.
 
 Two things do not come across, and neither can:
 
@@ -160,31 +206,36 @@ them.
 
 ## Validation status
 
-Firmware 0.4.0 passes `esphome config` on ESPHome 2026.8.0, in both shapes:
-the paired package through a device wrapper, and the factory entrypoint. The
-**factory image compiles**, and the merged image was scanned for addresses,
-tokens and placeholder credentials and carries none.
+Continuous integration builds the firmware on the ESPHome pinned in
+[`firmware/requirements.txt`](../firmware/requirements.txt): the paired package
+passes `esphome config` through a device wrapper, and both factory images are
+compiled. Each image is scanned for addresses, tokens and placeholder
+credentials, and is refused if it carries one, if it is not the image of its
+own board, or if its partition table has moved.
 
-**None of it has run on the physical device.** Work through the
-[hardware checklist](#hardware-verification) before treating any of it as done.
-Nothing below has been observed on hardware: not the first USB install, not
-Improv, not the captive portal, not discovery, not pairing in either direction.
-Three things in particular cannot be judged from a build: the one-second poll
-and its effect on `Loop Time`, the cost of building a full grid of 64 cards in
-one go, and whether a 60 px card is legible and hittable in the hand.
+A build cannot answer the rest. Work through the
+[hardware checklist](#hardware-verification) on each board; no results are
+recorded in this document yet. Three things in particular can only be judged on
+the device: the one-second poll and its effect on **Loop time**, the cost of
+building a full grid of cards in one go, and whether a one-cell card is legible
+and hittable in the hand.
 
-One board-specific choice in the factory image is also unverified. Its
-`logger:` is moved to `UART0`, because GPIO19 and GPIO20 — which an ESP32-S3
-uses for native USB — are the touchscreen's I²C bus on this board, so the
-ESP-IDF default of `USB_SERIAL_JTAG` can reach nothing over the USB-C socket.
-That is what Improv needs a working port for. If the serial step does not
-appear in the installer, this is the first thing to check.
+One choice in the factory images differs from the ESP-IDF default. Their
+`logger:` is on `UART0`, because Improv, the Wi-Fi step of the installer, needs
+a port that reaches the cable. On the 480x480 board GPIO19 and GPIO20, which an
+ESP32-S3 uses for native USB, are the touchscreen's I²C bus, so
+`USB_SERIAL_JTAG` can reach nothing over the USB-C socket. On the 4.3-inch
+board UART0 is behind the connector marked `UART`; the other one is the chip's
+own USB, and Improv hears nothing there. If the Wi-Fi step does not appear in
+the installer, this is the first thing to check.
 
 ## Prerequisites
 
 1. The Media Controller integration, installed and configured against a Music
    Assistant player ([INTEGRATION.md](INTEGRATION.md)). The paired device
-   attaches to a controller; it does not replace one.
+   attaches to a controller; it does not replace one. For a 4.3-inch panel,
+   update the integration first: see
+   [Update the integration before adding a 4.3-inch panel](#update-the-integration-before-adding-a-43-inch-panel).
 2. Either a browser that can talk to a USB serial port, or ESPHome. See below.
 
 You do **not** need a long-lived access token. Home Assistant creates one for
@@ -193,21 +244,21 @@ you remove the device.
 
 ## The web installer
 
-<{INSTALLER_URL}>
+<https://vahac.github.io/ha-media-controller/>
 
-One image, the same for every board. It contains no Wi-Fi credentials, no Home
-Assistant address, no access token and no update password, so it is not
-personal to anybody and nothing about publishing it leaks anything. It has no
-ESPHome native API either, which is why a panel flashed from it never appears
-in the ESPHome integration.
+One image per board, the same for everybody who has that board. It contains no
+Wi-Fi credentials, no Home Assistant address, no access token and no update
+password, so it is not personal to anybody and nothing about publishing it
+leaks anything. It has no ESPHome native API either, which is why a panel
+flashed from it never appears in the ESPHome integration.
 
 ### What you need
 
-* an **ESP32-S3-4848S040** — the 4-inch 480×480 board with an ST7701S display
-  and a GT911 touchscreen. It is the only board this image is built for;
+* one of the two [supported boards](#supported-boards);
 * a **USB-C data cable**, plugged into the computer the browser is running on.
   The panel has to be attached to that machine, not to a server elsewhere in
-  the house: the browser talks to the serial port directly;
+  the house: the browser talks to the serial port directly. On the 4.3-inch
+  board use the connector marked `UART`;
 * desktop **Chrome**, **Edge** or **Opera**. Web Serial does not exist in
   Safari or Firefox, and does not exist in any browser on iOS or Android. The
   page checks and says so rather than failing at the flash step;
@@ -217,19 +268,25 @@ in the ESPHome integration.
 
 ### Connect → Install → Configure Wi-Fi
 
-1. Plug the panel in and press **Connect**. Pick the serial port.
-2. Press **Install**, and confirm erasing the device on a first install.
-3. When the flash finishes, the same dialog offers **Wi-Fi**. Enter the network
+1. Choose your board on the page. Nothing is preselected, because the page
+   cannot find out for itself which one you have.
+2. Plug the panel in, press **Connect and install**, and pick the serial port.
+3. Choose **Install Media Controller**, and confirm erasing the device on a
+   first install.
+4. When the flash finishes, the same dialog offers **Wi-Fi**. Enter the network
    and the password.
 
 The credentials travel down the USB cable and nowhere else. They are not sent
 to the page, to GitHub, or to any build server — there is no per-user build:
-everybody installs the same file, and nothing about the network reaches
-anything but the board in front of you.
+everybody with the same board installs the same file, and nothing about the
+network reaches anything but the board in front of you.
 
 If the port does not appear, or the install refuses to start, put the board
 into download mode by hand: hold **BOOT**, tap **RESET**, release **BOOT**,
-then press **Connect** again.
+then press **Connect and install** again.
+
+If the install succeeds and the screen stays dark, the image was most likely
+the other board's. Choose the right board and install again.
 
 ### Recovering a panel whose Wi-Fi changed
 
@@ -242,8 +299,8 @@ changed.
 The access point is open, because a password shared by every copy of a public
 binary would not be one. It exists only while the panel cannot reach a network,
 and it can be avoided entirely by plugging the panel into a computer and using
-the installer's **Connect** button, which offers the Wi-Fi step again without
-reinstalling anything.
+the installer's **Connect and install** button, which offers the Wi-Fi step
+again without reinstalling anything.
 
 The same access point is how a panel built with ESPHome gets its network back
 after taking an update from Home Assistant. See
@@ -261,6 +318,15 @@ device page and appears under **Settings → Updates** like anything else. Press
 **Install** and the panel takes the new build over your own network; it keeps
 its Wi-Fi, its pairing, its token and its room layout, because an update
 writes the application and nothing else.
+
+**Each board has its own image, and Home Assistant offers a panel only its
+own.** Which one that is comes from the device type stored when the panel was
+added. The panel also reports which board it runs on, and while the two do not
+agree it is offered nothing; see [A panel added as the wrong device
+type](#a-panel-added-as-the-wrong-device-type). The firmware checks as well:
+the answer that names the image also names the board it was built for, and a
+panel handed another board's refuses it before downloading anything, keeps the
+build it has, and says so in its log.
 
 What is published is read when Home Assistant starts and every six hours
 after that, so a build released in between is not visible immediately. **Check
@@ -315,7 +381,7 @@ the panel returns to the build it was on, with everything intact.
   deliberate rather than an oversight. What Home Assistant offers is the
   published factory image, which carries no Wi-Fi credentials, no Home
   Assistant address, no API key and no OTA password, because it is one file
-  flashed onto every panel in the world. A factory-flashed panel loses
+  flashed onto every such board in the world. A factory-flashed panel loses
   nothing by taking it: its Wi-Fi and its address are in NVS, which an update
   does not touch, and it never had the other two. A package build had all
   four and had them from its own compile, so the same image would replace
@@ -326,13 +392,13 @@ the panel returns to the build it was on, with everything intact.
   to its log; Home Assistant, which cannot tell one build from the other,
   goes on offering it and simply never sees the version change.
 
-**Over USB, which stays the recovery path.** Connect the panel and press
-**Install** again with the same page. Installing over an existing panel keeps
-its Wi-Fi credentials and its Home Assistant pairing, so it comes back on its
-own; choosing **erase device** clears both and the panel shows a new pairing
-code. This is what to reach for when a panel is on 0.5.0, when it has no
-working network, or when anything else has gone wrong badly enough that Home
-Assistant cannot see it.
+**Over USB, which stays the recovery path.** Connect the panel, choose the same
+board on the installer page and install again. Installing over an existing
+panel keeps its Wi-Fi credentials and its Home Assistant pairing, so it comes
+back on its own; choosing **erase device** clears both and the panel shows a
+new pairing code. This is what to reach for when a panel is on 0.5.0, when it
+has no working network, or when anything else has gone wrong badly enough that
+Home Assistant cannot see it.
 
 `ota: platform: esphome` — the one with a password and a listening socket — is
 still **not** in this image and will not be. A password compiled into a file
@@ -349,7 +415,8 @@ instead.
 
 ### Updating a panel built with ESPHome
 
-Is the panel in your ESPHome Device Builder dashboard? Then it was built there,
+This is about the 480x480 board; the 4.3-inch one is never built this way. Is
+the panel in your ESPHome Device Builder dashboard? Then it was built there,
 and your Wi-Fi password is compiled into its firmware. The build Home Assistant
 offers is one file for everybody and has no password in it, so the **Update**
 button in Home Assistant is not meant for this panel. What it does depends on
@@ -391,8 +458,9 @@ build over USB once.
 
 ### Which version you installed
 
-The page installs one named version, and the binary it names lives under a path
-carrying that version, so a link to a build keeps meaning the same build.
+The page installs one named version, the same for both boards, and the binaries
+live under a path carrying that version, so a link to a build keeps meaning the
+same build.
 
 The page carries **that one version only**: each deploy replaces the whole
 site. An older image is rebuilt from its tag, or attached to its release by
@@ -400,7 +468,8 @@ hand at release time.
 
 ## The ESPHome package path
 
-For an installation that already runs ESPHome and wants this device in that
+**This section is for the 480x480 board, `ESP32-S3-4848S040`.** For an
+installation that already runs ESPHome and wants this device in that
 dashboard, with over-the-air updates and an encryption key it manages itself.
 Everything about the running firmware is identical to the factory image; only
 the way it is built and installed differs.
@@ -473,24 +542,45 @@ A ready-made copy of the block above is in
 
 ## Pairing
 
+### Update the integration before adding a 4.3-inch panel
+
+An integration from before this board does not know it, and files the panel as
+a T560 tablet: the wrong limit on room controls, skins and controls that are
+not its own, and no firmware ever offered. Updating the integration afterwards
+does not correct a panel that is already stored. So update the integration,
+restart Home Assistant, and only then pair the panel. If it was added too
+early, the updated integration says so under **Settings → System → Repairs**;
+see [A panel added as the wrong device
+type](#a-panel-added-as-the-wrong-device-type).
+
+### The steps
+
 1. Let the device boot onto your network. It shows six digits and
    *Add this device in Home Assistant*.
 2. Home Assistant discovers it over mDNS — the device advertises
    `_media-controller._tcp.local.` with its MAC as the panel ID.
-   **Settings → Devices & Services** shows a new *ESP32-S3 panel* card. If
-   mDNS does not get through — a VLAN, a bridge that drops multicast — the
-   card still appears, a few seconds later: an unpaired device polls Home
-   Assistant for a token it does not have yet, and that poll carries the
-   same panel ID, so Home Assistant offers it from there instead. Nothing is
-   added by hand and no identifier is ever typed.
+   **Settings → Devices & Services** shows a new *ESP32-S3 panel* or
+   *ESP32-S3 panel 4.3"* card. If mDNS does not get through — a VLAN, a bridge
+   that drops multicast — a device that already knows where Home Assistant is
+   still appears, a few seconds later: it polls for a token it does not have
+   yet, and that poll carries the same panel ID, so Home Assistant offers it
+   from there instead. Nothing is added by hand and no identifier is ever
+   typed.
+
+   **If the form asks for a Device type, check it.** It asks when the panel
+   arrived by that poll, which does not say what kind of panel it is, and it
+   starts at *ESP32-S3 panel*, the 480x480 board. For the 4.3-inch one choose
+   *ESP32-S3 panel 4.3"*. The answer decides which firmware the panel is
+   offered, and it cannot be changed afterwards without removing the panel. If
+   it was wrong, Home Assistant says so once the panel has reported; see
+   [below](#a-panel-added-as-the-wrong-device-type).
 
    If this is the first device in a fresh installation and no media player
    source exists yet, step 4 asks for the Music Assistant player and creates
    one for you.
 3. Type the six digits from the screen.
-4. Choose which media player source it plays from, then fill the four room
-   slots. Any of them may be a light or a switch. Leave one empty to hide its
-   tile.
+4. Choose which media player source it plays from, then its room entities, in
+   as many of the groups as you need. All of them can be changed later.
 5. The screen switches to the player by itself. Nothing else is typed.
 
 The code is generated once and kept in flash, so a reboot in the middle of the
@@ -502,6 +592,32 @@ asleep when its token was revoked lights up again by itself. A code nobody can
 read is not a code, and the person walking to the panel with a phone in their
 hand is not touching it. The normal timeout resumes the moment the device is
 paired, counted from then.
+
+### A panel added as the wrong device type
+
+Home Assistant shows a message under **Settings → System → Repairs** and
+offers the panel no firmware. An image for the other board would install, join
+the network, and leave a black screen that only a USB cable can fix. The
+message names the device type the panel was added as and the right one. There
+are three of them:
+
+| Message | What it means |
+| --- | --- |
+| *was added as the wrong device type*, with a board name | The firmware reports a board that is not the one of the device type |
+| *was added as the wrong device type*, with a firmware version | It was added as *ESP32-S3 panel 4.3"* and its firmware names no board. Every firmware for the 4.3-inch board does, so this is a 480x480 panel on older firmware |
+| *runs on a board Media Controller does not know* | The firmware is for a board newer than the integration. Update the integration first; the message then names the right type |
+
+A device type cannot be edited, so the panel is added again:
+
+1. Open **Settings → Devices & services → Media Controller** and delete the
+   panel. It goes back to its six digits by itself, and keeps its Wi-Fi.
+2. Add it as in [The steps](#the-steps). If the form asks for a device type,
+   choose the one the message named.
+3. Choose its media player source and its room entities again.
+
+The message clears itself when the panel is removed. A panel is judged by what
+it has reported since Home Assistant started, so after a restart the message
+comes back with its first report.
 
 ### Which way round it runs
 
@@ -515,14 +631,15 @@ only then mints a token; a mistyped code therefore costs nothing and leaves no
 credential and no Home Assistant user behind. Once the panel's entry exists,
 Home Assistant posts the three things it needs — its own address, the token,
 and the entity ID of the config sensor — to the device's provisioning
-endpoint. **This is the only way a factory-image device can be paired**, since
-it has no address to ask at.
+endpoint. **This is the only way a factory-image device can be paired the
+first time**, since it has no address to ask at.
 
 **The device polls Home Assistant**, when the record advertises port 0, which
 is what a T560 tablet does because it serves nothing. Home Assistant holds the
 approval and answers the poll that carries the right code. A package-built
 ESP32 with an `ha_url` can be paired either way, and falls back to this one if
-its own endpoint does not answer.
+its own endpoint does not answer. So can a factory-image device that has been
+paired before: losing its token does not make it forget the address.
 
 Where Home Assistant gets its own address from, in the first case, is its
 configured internal URL — **Settings → System → Network**. If it has none the
@@ -560,12 +677,12 @@ ordinary reauthentication prompt.
 | --- | --- |
 | *Add this device in Home Assistant* | Home Assistant has no panel with this device's ID yet. Add it. |
 | *Enter this code in Home Assistant* | It is waiting for the code, or the one typed was wrong. |
-| *Accepted — finish the setup form* | The code was right. The token follows once you finish choosing the source and the room slots. |
+| *Accepted — finish the setup form* | The code was right. The token follows once you finish choosing the source and the room entities. |
 | *Home Assistant returned an error* | `ha_url` is wrong, or Home Assistant is unreachable. |
 
-A factory-image device shows only the first of those, because it never polls:
-it has no address to poll. It waits, and the code stays on screen until Home
-Assistant posts to it.
+A factory-image device that has never been paired shows only the first of
+those, because it has no address to poll. It waits, and the code stays on
+screen until Home Assistant posts to it.
 
 If the token is ever rejected — you removed the device in Home Assistant, or
 revoked its user — the firmware notices the first refused request, forgets the
@@ -631,9 +748,10 @@ arranges is Home Assistant's and arrives with the first poll.
 
 Because it is a panel rather than a controller, the device gets the panel
 entities described in the [contract](CONTRACT.md): a page selector, a screen
-switch, a brightness number, a restart button, and the sensors that say whether
-it is being heard from. It reports its uptime, display state, Wi-Fi signal and
-internal temperature once a minute.
+switch, a restart button, and the sensors that say whether it is being heard
+from. The 480x480 board has a brightness number as well. The 4.3-inch board has
+none, because its backlight is only ever on or off. The panel reports its
+uptime, display state, Wi-Fi signal and internal temperature once a minute.
 
 It also reports which version of the [contract](CONTRACT.md) it implements,
 and reads the integration's own out of the config sensor, so that neither half
@@ -668,12 +786,26 @@ Setting one restyles every layout at once — Classic, Minimal Ring and Cover
 Card share the palette — and costs no re-layout: a colour is not part of the
 configuration revision, so nothing is rebuilt and nothing flickers.
 
+### Screen rotation and the layouts
+
+`select.<panel>_screen_rotation` turns the picture and the touch together, by
+0°, 90°, 180° or 270°. It is applied on the next poll, needs no restart, and is
+kept in flash. What it changes depends on the board:
+
+- the **480x480** screen is square, so every angle shows the same layout and
+  only the edge that is up differs;
+- on the **4.3-inch** board the angle chooses the layout. 0° and 180° are
+  landscape, 90° and 270° are portrait. In landscape the player has the cover
+  on the left and the controls beside it; in portrait the cover is on top and
+  the controls are below. The room page has an arrangement of its own for each;
+  see [Room controls](#room-controls).
+
 ### Diagnostics
 
-Seven readings, all under **Diagnostic** on the panel's device. All except
-`sensor.<panel>_reset_reason` are **disabled by default** — they are runtime
-internals for chasing a fault, so enable the ones you need from each entity's
-settings:
+All of them are under **Diagnostic** on the panel's device. All except
+`sensor.<panel>_reset_reason` and `sensor.<panel>_push_state` are **disabled by
+default** — they are runtime internals for chasing a fault, so enable the ones
+you need from each entity's settings:
 
 | Entity | What it says |
 | --- | --- |
@@ -683,11 +815,23 @@ settings:
 | `sensor.<panel>_heap_fragmentation` | How fragmented the heap is, as a percentage |
 | `sensor.<panel>_psram_free` | Free PSRAM: the LVGL buffers and every decoded image |
 | `sensor.<panel>_loop_time` | The **longest single** main-loop iteration in the last interval, not an average. This is the one that shows up as a gesture the panel ignored |
+| `sensor.<panel>_http_ms` | The longest single HTTP exchange since the last report |
+| `sensor.<panel>_parse_ms` | The longest single application of a payload since the last report |
+| `sensor.<panel>_display_fps` | The refresh rate the display actually has, measured. Expect about 30.4 on both boards |
+| `sensor.<panel>_display_desyncs` | Frames drawn from the wrong offset since the last report, each one a visible jump of the picture. Zero is the only healthy reading |
+| `sensor.<panel>_display_flushes` | Regions copied into the display since the last report. Desyncs without flushes did not come from anything being drawn |
+| `sensor.<panel>_display_jitter_us` | How unevenly the frames arrived: how close the display came to a desync without having one |
+| `sensor.<panel>_push_state` | Whether Home Assistant sends changes to the panel, or the panel only polls |
 | `sensor.<panel>_reset_reason` | Why the device last restarted. Carried over from the previous boot, so read it beside the uptime |
 
 They ride the status report the device already sends once a minute, so they
 cost no extra request. The T560 panel does not report them and does not get
 them: the entities exist only for a client that fills them.
+
+**On the 4.3-inch board enable `display_desyncs` and `display_fps` first.** It
+moves more pixels in about the same time as the 480x480 one, and its display
+timing is calculated rather than measured. A picture that jumps shows up as
+desyncs above zero, and a wrong pixel clock as a refresh rate far from 30.4.
 
 ### The screen timeout
 
@@ -698,19 +842,43 @@ rest of them, and this is the only owner left. Zero means never, which is what
 a hallway panel on mains power usually wants. It does not apply while the
 device is showing a pairing code; see [Pairing](#pairing).
 
+**Screen off while playing**, `switch.<panel>_screen_off_while_playing`, says
+whether the timeout may turn the display off while music plays. It is off on
+both boards until somebody turns it on:
+
+- **off**: the display stays on while music plays. The time is counted from the
+  last touch or from the last moment music was playing, whichever is later, so
+  a pause gives the full timeout and the gap between two tracks does not turn
+  the display off;
+- **on**: the timeout works during playback exactly as it does in silence, and
+  only a touch starts it again.
+
+It is about the timeout and nothing else. The **Screen** switch still turns the
+display off while music plays, nothing here lights a display that is off, and
+with a timeout of zero it changes nothing. See
+[Screen off while playing](CONTRACT.md#screen-off-while-playing) in the
+contract.
+
 **Battery** is the one contract field this device deliberately does not report.
 It is mains powered. The field is optional and the sensor stays unavailable.
 
 ## Room controls
 
-The room page is an **8 x 8 grid of 60 px cells** built at runtime, and what is
-on it is decided in two places that never meet:
+The room page is a **grid of square cells** built at runtime:
+
+| Board | Grid | Cell |
+| --- | --- | --- |
+| 480x480 | 8 x 8 | 60 px |
+| 4.3-inch, landscape | 10 x 6 | 80 px |
+| 4.3-inch, portrait | 6 x 10 | 80 px |
+
+What is on it is decided in two places that never meet:
 
 - **Home Assistant owns the registry.** The `entities` block of the config
   sensor says what this device may control: a `rid`, a real entity ID, a name,
-  a domain and a list of controls, up to the 64 the `esp32_s3_panel` profile
-  allows. Add and remove them in the device's options; see
-  [ROOM_SLOTS.md](ROOM_SLOTS.md).
+  a domain and a list of controls, up to the 64 the 480x480 panel allows and
+  the 60 the 4.3-inch one does: one for every cell. Add and remove them in the
+  device's options; see [ROOM_SLOTS.md](ROOM_SLOTS.md).
 - **The device owns the arrangement.** Where each card sits and how large it is
   lives on the device, in NVS, and is edited in a small web page the device
   serves. Home Assistant has no opinion about it.
@@ -719,17 +887,32 @@ A card is keyed on `rid` and never on an entity ID. A Home Assistant entity ID
 is renamed by the user at will, and a layout keyed on one would scatter the
 next time somebody tidied their entity IDs.
 
+**The 4.3-inch board keeps two arrangements**, one for landscape and one for
+portrait, and turning the panel switches between them. Where a card sits and
+how large it is belong to the arrangement; its name and its icon belong to the
+registry and are the same in both.
+
 A tap toggles. A long press dims a light and is ignored by a switch. Colour
 temperature is still not offered: the device has a tap and a long press, and no
 control to set a temperature with.
 
-The page carries no heading and no hint. Eight rows of exactly 60 px need all
-480 of them, and "tap to toggle | hold lights to dim" stops being true the
-moment the person arranging the page decides what is on it.
+The page carries no heading and no hint. The grid needs every pixel of the
+screen, and "tap to toggle | hold lights to dim" stops being true the moment
+the person arranging the page decides what is on it.
 
 Before anybody opens the editor the device lays the registry out for itself, as
 2 x 2 cards in registry order, so the page is useful the moment it is configured
 in Home Assistant rather than after a second, undiscoverable step.
+
+What happens to elements added or removed later differs:
+
+- on the **480x480** board a new element waits in the editor's list until
+  somebody places it, and the card of a removed one stays until somebody takes
+  it off;
+- on the **4.3-inch** board a new element gets the first free place in both
+  arrangements, 2 x 2 or a single cell where that does not fit, and a removed
+  one leaves both. Where a grid is full the element waits in the editor's list.
+  A card you take off one arrangement stays off that one.
 
 ### Why a grid is possible at all
 
@@ -753,6 +936,12 @@ a room control has.
 
 The device serves the editor on **port 80**, at `http://<device-ip>/`. It is the
 same page the T560 panel serves; the two differ only where the device does.
+
+On the 4.3-inch board the page edits **the arrangement the panel is showing**,
+and says which one at the top, as in *Landscape, 10 x 6*. To edit the other one,
+turn the panel with **Screen rotation**. If the panel is turned while the page
+is open, saving is refused rather than filed under the wrong arrangement, and
+the page offers to load the one now on screen.
 
 The address is in the device's ESPHome log at start-up, and the device reports
 it to Home Assistant with every status report, which turns it into the
@@ -795,10 +984,10 @@ uses. ESPHome's ESP-IDF web server registers URI handlers for `GET`, `POST` and
 | Route | Purpose |
 | --- | --- |
 | `GET /` | the editor page, one gzipped asset in flash |
-| `GET /skins/<name>.png` | what one skin looks like |
+| `GET /skins/<name>.png` | what one skin looks like; on the 4.3-inch board `<name>-landscape.png` and `<name>-portrait.png` |
 | `GET /icons/<id>` | one card picture, out of what this device downloaded |
 | `GET /api/entities` | the registry, the catalog, the grid size, the last restore and card write |
-| `GET /api/layout` | the arrangement on screen |
+| `GET /api/layout` | the arrangement on screen, and on the 4.3-inch board its orientation |
 | `POST /api/layout` | adopt and persist an arrangement |
 | `POST /api/layout/restore` | ask for the copy Home Assistant holds |
 | `GET /api/skins` | the skins this build draws, and the one on screen |
@@ -876,11 +1065,14 @@ is what it already does for a skin this build carries no picture of.
 
 A skin name says nothing about a layout, so the editor shows a picture of each
 one beside the list. The pictures are **static PNGs linked into flash** beside
-the editor, one per skin in `components/media_controller_grid/previews/`, and
+the editor, in `components/media_controller_grid/previews/`: one per skin for
+the 480x480 board, and in `waveshare-s3-touch-lcd-4.3/` below it one per skin
+and orientation for the 4.3-inch one. An image carries only its own board's.
 `GET /skins/<name>.png` serves the one whose name matches. They are drawn by
 `tools/make-skin-previews.py` from the same numbers the interface draws with —
-the widget geometry in `media-controller-ui.yaml` — which is what makes them
-reproducible from the repository rather than from a camera.
+the widget geometry in `media-controller-ui.yaml` and in the board's own file
+— which is what makes them reproducible from the repository rather than from a
+camera.
 
 They are static on purpose. A live preview would mean a second implementation
 of every home layout, in JavaScript, kept in step with the real one by hand;
@@ -888,16 +1080,17 @@ the picture beside the list is a drawing of a layout and the status line under
 it is what says whether the device actually adopted the skin.
 
 Which skins the editor lists is the `skins:` block of
-`media_controller_grid:`, which is the `esp32_s3_panel` profile's list in
+`media_controller_grid:`, which is the list both ESP32 profiles carry in
 `custom_components/media_controller/profiles.py` — the editor therefore offers
 exactly what this build draws. A skin with no picture is still offered; the
 tile shows its name and drops the image.
 
-What they cost: about 6.4 kB of flash for the three of them, against about
-8.8 kB for the gzipped editor beside them. They are **not** gzipped — a PNG is
-already deflate-compressed, and wrapping one in a gzip member makes it about
-twenty bytes larger — and are kept small where it pays instead: 144x144, and
-quantised to a 48-colour palette.
+What they cost: about 6 kB of flash on the 480x480 board and about 13 on the
+4.3-inch one, against about 20 kB for the gzipped editor beside them. They are
+**not** gzipped — a PNG is already deflate-compressed, and wrapping one in a
+gzip member makes it about twenty bytes larger — and are kept small where it
+pays instead: 144 pixels on the longer side, and quantised to a 48-colour
+palette.
 
 Restoring is asked for and then watched rather than answered in one request:
 fetching the copy from Home Assistant blocks the device's main loop, so the
@@ -970,16 +1163,17 @@ as the T560 reading. A sensor block carries its value with its unit, as
 thermostat that is **off** shows the room temperature alone: that number is
 true either way, and the setpoint it used to be heading for is not. The
 card's border already says which of the two it is.
-At one cell there is 54 px of paint and room for the icon or the name but not
-both, and the icon is the half that still says what the card is; that rule is
-the same for every card type but one. A sensor below two cells in either
-direction carries no icon: the name goes on top and the value under it, and
-where both do not fit the name is dropped and the value stays, because the
-value outranks the name.
-A long name wraps onto a second line where the card has room for it, rather
-than being ellipsized where it does not have to be. Exactly two lines are
-kept; what sits above the name moves up by one line with it, and where even
-that does not fit the name stays on one line.
+
+At one cell there is 54 px of paint, more on the 4.3-inch board, and room for
+the icon or the name but not both, and the icon is the half that still says
+what the card is; that rule is the same for every card type but one. A sensor
+below two cells in either direction carries no icon: the name goes on top and
+the value under it, and where both do not fit the name is dropped and the value
+stays, because the value outranks the name. A long name wraps onto a second
+line where the card has room for it, rather than being ellipsized where it does
+not have to be. Exactly two lines are kept; what sits above the name moves up
+by one line with it, and where even that does not fit the name stays on one
+line.
 
 A thermostat's setpoint sweep is **not** sent per tick, unlike a light's
 brightness. The value moves on the device while the finger is down and goes to
@@ -1002,10 +1196,11 @@ service call — the same contract the T560 panel keeps.
 
 ### Where the layout lives
 
-On the device it is one NVS blob of 512 bytes: 64 records of 8 bytes, each
-holding the `rid`, the cell and the span. It is a blob and not a string global
-because `max_restore_data_length` is capped at 254 bytes, which a grid was
-never going to fit.
+On the device an arrangement is one NVS blob of about 500 bytes: a record of 8
+bytes for every card the grid can hold, with the `rid`, the cell and the span.
+The 480x480 board has one, the 4.3-inch board one for each orientation. It is a
+blob and not a string global because `max_restore_data_length` is capped at 254
+bytes, which a grid was never going to fit.
 
 The eighth byte of a record still holds the old icon index, and it is still
 read. A layout document written by an older editor names one of the six
@@ -1021,18 +1216,24 @@ parses it. That copy is what makes a wiped or replaced device recover its own
 arrangement: press **Restore** in the editor. A save that cannot reach Home
 Assistant still succeeds locally and says so.
 
+On the 4.3-inch board the copy always holds both arrangements, and **Restore**
+replaces both. A panel refuses a copy made for the other board's grid, and says
+so in the editor. The document is described in
+[What the ESP32 panels store](CONTRACT.md#what-the-esp32-panels-store).
+
 ## Hardware verification
 
-None of this has run on the physical device yet.
+Go through it on each board. An item that names a board is for that one only.
 
 ### Installing and getting onto the network
 
 Only the factory image needs these; a package-built device is flashed by
 ESPHome as it always was.
 
-- **First install.** Install the factory image from the web installer onto a
-  board that has never run this firmware. The flash completes and the device
-  restarts on its own.
+- **First install.** Choose the board on the page and install onto one that has
+  never run this firmware. The flash completes, the device restarts on its own,
+  and the pairing code is legible. On the 4.3-inch board use the connector
+  marked `UART`.
 - **Improv.** The installer offers the Wi-Fi step after the install. Enter a
   network and confirm the panel joins it. This is the step that depends on
   `logger:` being on `UART0`; if the step never appears, that is where to look.
@@ -1053,13 +1254,15 @@ ESPHome as it always was.
 
 1. The pairing code appears within a few seconds of boot, and is the same code
    after a reboot in the middle of pairing.
-1a. Set *Screen Timeout* to its minimum, leave the panel on the pairing page
+1a. Set *Screen timeout* to 15 seconds, leave the panel on the pairing page
     untouched for twice that, and confirm the code is still lit. Then finish
     pairing and confirm the screen starts sleeping again.
 2. Home Assistant discovers the device without being told its address, and the
-   card names it as an *ESP32-S3 panel*. Block multicast between the panel and
-   Home Assistant and confirm the card still appears — from the panel's own
-   poll — within a few seconds.
+   card names it as an *ESP32-S3 panel*, or *ESP32-S3 panel 4.3"*. For a panel
+   that has an address to poll — a package build, or one that was paired before
+   — block multicast between it and Home Assistant and confirm the card still
+   appears within a few seconds, and that the form then asks for the device
+   type.
 2a. Type a wrong code. The form says so, no Home Assistant user appears under
     **Settings → People**, and no token is created. Do it five times and
     confirm the device refuses for five minutes and says so, then accepts the
@@ -1136,10 +1339,11 @@ ESPHome as it always was.
       press.
     - Make the fan entity unavailable. The card takes the unavailable border
       and drops its reading, like every other card type.
-8. Fill the registry to its limit of 64 elements, with Cyrillic names, and
-   confirm the config payload is not cut off: the cards must all appear and
-   the log must show `The registry now carries 64 element(s)`. A truncated
-   response is silent, which is what made this worth checking.
+8. Fill the registry to its limit, 64 elements or 60 on the 4.3-inch board,
+   with Cyrillic names, and confirm the config payload is not cut off: the
+   cards must all appear and the log must show
+   `The registry now carries 64 element(s)`, or 60. A truncated response is
+   silent, which is what made this worth checking.
 9. Open `http://<device-ip>/` from a phone. Move a card, resize it, change its
    icon, save. The page redraws within a second and the layout survives a
    reboot.
@@ -1158,8 +1362,18 @@ ESPHome as it always was.
     artwork, navigation and taps must keep working, and the log must not
     fill with icon requests. Start Home Assistant again and confirm the
     pictures arrive without a reboot.
+9d. **The 4.3-inch board, both ways up.** Go through all four rotations.
+    - Every page fits the screen in landscape and in portrait, nothing is cut
+      off, and touch lands where the picture is.
+    - Arrange the room page differently in each. Turning the panel shows each
+      its own arrangement, and both survive a reboot.
+    - Add an element in Home Assistant, then remove it. It appears in both
+      arrangements and leaves both.
+    - Turn the panel while the editor is open with unsaved changes. Saving must
+      be refused, and the page must offer to load the other arrangement.
 10. Erase the device's flash and reflash it, then press **Restore** in the
-    editor. The arrangement must come back from Home Assistant.
+    editor. The arrangement must come back from Home Assistant, on the 4.3-inch
+    board both of them.
 11. Change the skin in the editor. Home Assistant's *Player Skin* select moves,
     and the device follows on its next poll.
 12. Change a registry element in Home Assistant. The card repoints within a
@@ -1170,18 +1384,29 @@ ESPHome as it always was.
 14. Delete the panel in Home Assistant. The device must return to a pairing
     code by itself, keep its Wi-Fi, and be pairable again without a cable.
     Confirm the panel's Home Assistant user and token are gone.
-15. The screen switch, brightness number, page selector and restart button on
-    the panel device all work, and the restart does **not** repeat on the next
-    boot.
-16. Watch `Media Controller Heap Free`, `Heap Min Free`, `Free PSRAM` and
-    `Loop Time` under the poll load. Two blocking requests a second in the
-    steady state is the cost, plus one more every five seconds for the room
-    states. `Loop Time` is the number to watch: an `http_request` on ESP-IDF
+15. The screen switch, page selector and restart button on the panel device all
+    work, and the restart does **not** repeat on the next boot. The brightness
+    number works on the 480x480 board and does not exist on the 4.3-inch one.
+15a. **Screen off while playing**, with *Screen timeout* at 15 seconds. With
+    the switch off, the display stays on through several track changes, and
+    after a pause it goes off only once the full timeout has passed. With the
+    switch on, it goes off during playback. Turning the switch, or starting
+    music, must not light a display that is off.
+16. Watch **Heap free**, **Heap minimum free**, **PSRAM free** and **Loop
+    time** under the poll load. Two blocking requests a second in the steady
+    state is the cost. **Loop time** is the number to watch: an `http_request` on ESP-IDF
     blocks the main loop, so this is the change most likely to show up as a
     stutter. Watch it again while a full grid is rebuilt — 64 cards is about
     190 LVGL objects created at once — and while the editor is open. If it
     stutters, raise **Update interval** on the panel device; Home Assistant
     owns it and no reflash is needed.
+16a. Enable **Display desyncs** and **Display refresh rate** and use the panel
+    for a while: swipe, scroll the queue, change tracks. Desyncs must stay at
+    zero and the rate near 30.4. This matters most on the 4.3-inch board, where
+    nothing about the display has been measured.
+16b. Install a newer build from Home Assistant, on both boards if you have
+    both. Each must be offered its own image and come back on the new version
+    with its Wi-Fi, its pairing and its room page.
 17. Confirm the panel does **not** appear in the ESPHome integration. Check
     **Settings → Devices & services** for a discovered ESPHome device while
     the panel is on the network, and check ESPHome Device Builder for an

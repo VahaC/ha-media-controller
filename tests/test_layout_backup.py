@@ -37,6 +37,15 @@ LAYOUT = (
 )
 
 
+# What a panel with a landscape and a portrait arrangement sends.
+TWO_ARRANGEMENTS = (
+    '{"v":1,"cols":10,"rows":6,"cards":['
+    '{"x":9,"y":5,"w":1,"h":1,"rid":"a3f1c92d"}],'
+    '"portrait":{"cols":6,"rows":10,"cards":['
+    '{"x":5,"y":9,"w":1,"h":1,"rid":"a3f1c92d"}]}}'
+)
+
+
 class CeilingTests(unittest.TestCase):
     """Verify the limit on what one panel may store."""
 
@@ -71,6 +80,22 @@ class CeilingTests(unittest.TestCase):
         full = '{"v":1,"cols":10,"rows":14,"cards":[%s]}' % cards
         self.assertFalse(layout_backup.layout_is_too_large(full))
 
+    def test_the_ceiling_holds_two_full_grids(self) -> None:
+        """Sixty cards twice, on the panel that is arranged both ways."""
+
+        def cards(columns: int) -> str:
+            return ",".join(
+                '{"x":%d,"y":%d,"w":1,"h":1,"rid":"%08x"}'
+                % (index % columns, index // columns, index)
+                for index in range(60)
+            )
+
+        full = (
+            '{"v":1,"cols":10,"rows":6,"cards":[%s],'
+            '"portrait":{"cols":6,"rows":10,"cards":[%s]}}'
+        ) % (cards(10), cards(6))
+        self.assertFalse(layout_backup.layout_is_too_large(full))
+
 
 class BackupTests(unittest.TestCase):
     """Verify what the collection of saved layouts promises."""
@@ -83,6 +108,15 @@ class BackupTests(unittest.TestCase):
         backups = layout_backup.LayoutBackups()
         backups.set(PANEL, LAYOUT)
         self.assertEqual(backups.get(PANEL), LAYOUT)
+
+    def test_two_arrangements_come_back_exactly_as_they_went_in(self) -> None:
+        backups = layout_backup.LayoutBackups()
+        self.assertTrue(backups.set(PANEL, TWO_ARRANGEMENTS))
+        self.assertEqual(backups.get(PANEL), TWO_ARRANGEMENTS)
+        self.assertEqual(
+            layout_backup.LayoutBackups(backups.as_stored()).get(PANEL),
+            TWO_ARRANGEMENTS,
+        )
 
     def test_something_that_is_not_a_layout_is_stored_anyway(self) -> None:
         """Nothing here parses the blob, so nothing here may reject one.

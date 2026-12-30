@@ -1,7 +1,7 @@
 # Repository merge
 
 This repository absorbed the separate `t560-music-assistant-panel` repository.
-It now holds the Home Assistant integration and both of its clients.
+It now holds the Home Assistant integration and all of its clients.
 
 ## Why the layout looks like this
 
@@ -28,9 +28,10 @@ them, and do not "tidy" them into `clients/`:**
 | `custom_components/media_controller/` | HACS resolves the integration by this path. |
 | `firmware/media-controller-paired.yaml` | Named in the `packages:` block of every device built from a package. |
 | `firmware/media-controller-ui.yaml` | Reached by a **relative `!include`** from the file above. A device fetches only the file it names; the include is resolved inside the clone ESPHome makes of this repository, so renaming or moving this file breaks devices that never mention it. |
+| `firmware/boards/` | The file above includes `boards/${board}.yaml` the same way, so a device that builds from the package fetches its board file by that path without ever naming it. The file name is also the board's slug, which the firmware manifest, the release index and the firmware itself compare, so renaming a file renames the board. |
 | `firmware/assets/` | Fetched at compile time through `asset_base_url`, a raw GitHub URL. |
 | `components/media_controller_grid/` | Fetched at compile time by every paired device, as an ESPHome `external_components` Git source pinned to this repository. ESPHome looks for `components/` or `esphome/components/` at the repository root, which is why it is not under `firmware/`. |
-| `components/media_controller_provision/` | The same source, in the same `external_components:` block. A paired device names both components in one list, so this one cannot move either. |
+| `components/media_controller_provision/`, `components/media_controller_push/`, `components/st7701s/` | The same source, in the same `external_components:` block. A paired device names all four components in one list, so none of these can move either. |
 | `hacs.json` | Must stay at the repository root. |
 
 ### One frozen path was deleted, on purpose
@@ -149,12 +150,14 @@ directories were deliberately left out of the copy and must stay out.
 
 ## The web installer is not a frozen path
 
-`installer/` and `firmware/media-controller-factory.yaml` are new and
-deliberately outside the table above. Nothing in the field names them: a
-device flashed from the installer holds a finished binary and never fetches
-anything from this repository again, and the page is served from GitHub Pages
-rather than pulled by a device. They can be reorganised whenever there is a
-reason to — the published *URL* is the compatibility surface there, not the
+`installer/`, `firmware/media-controller-factory.yaml` and
+`firmware/media-controller-factory-waveshare-4.3.yaml` are deliberately outside
+the table above. So is `components/mipi_rgb/`, the display driver of the
+4.3-inch board, which is not built from the package. Nothing in the field names
+them: a device flashed from the installer holds a finished binary and never
+fetches anything from this repository again, and the page is served from GitHub
+Pages rather than pulled by a device. They can be reorganised whenever there is
+a reason to — the published *URL* is the compatibility surface there, not the
 path in the tree, and it is the workflow that decides that.
 
 The one thing that must not change casually is the published address itself,

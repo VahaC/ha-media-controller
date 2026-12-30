@@ -75,6 +75,7 @@ UPDATE_VERSION_MAX_LENGTH = 32
 SETTING_POLL_INTERVAL = "poll_interval_ms"
 SETTING_PLAYLIST_POLL_INTERVAL = "playlist_poll_interval_ms"
 SETTING_SCREEN_OFF = "screen_off_seconds"
+SETTING_SCREEN_OFF_WHILE_PLAYING = "screen_off_while_playing"
 SETTING_PLAYER_SKIN = "player_skin"
 SETTING_SCREEN_ROTATION = "screen_rotation"
 
@@ -82,6 +83,12 @@ SETTING_SCREEN_ROTATION = "screen_rotation"
 def _screen_rotation(value: Any) -> int | None:
     """Accept only supported integer angles; absence preserves local settings."""
     return value if type(value) is int and value in (0, 90, 180, 270) else None
+
+
+def _choice(value: Any) -> bool | None:
+    """Accept only a real boolean; anything else means nobody has chosen."""
+    return value if isinstance(value, bool) else None
+
 
 # How a client draws itself. The names are the client's own — the tablet has
 # two and the ESP32 three, and neither would know what to do with the other's
@@ -166,6 +173,11 @@ EDITOR_URL_MAX_LENGTH = 255
 # generous rather than exact so that a longer key from a later build is
 # carried rather than silently dropped, and it is still a bound.
 PUSH_KEY_MAX_LENGTH = 64
+# A board is named by the slug its firmware is published under. What cannot be
+# one is kept as a board nobody has, which matches no profile.
+BOARD_MAX_LENGTH = 64
+_BOARD_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789._-")
+BOARD_UNREADABLE = "unreadable"
 EDITOR_URL_SCHEMES = ("http", "https")
 
 # The pages a panel can be sent to. They are the names the T560 application
@@ -262,6 +274,25 @@ def _push_key(value: Any) -> str:
     if not all(character in "0123456789abcdefABCDEF" for character in key):
         return ""
     return key
+
+
+def _board(value: Any) -> str:
+    """Read which board a panel runs on, using "" for one that did not say.
+
+    Not saying has a meaning, so it is kept apart from saying something
+    unusable: an older 480x480 panel is silent and is given firmware, and a
+    report nobody can read must not pass for one. The shape is narrow because
+    the name is shown to a person in a repair issue.
+    """
+    if value is None or value == "":
+        return ""
+    if (
+        not isinstance(value, str)
+        or len(value) > BOARD_MAX_LENGTH
+        or not set(value) <= _BOARD_CHARACTERS
+    ):
+        return BOARD_UNREADABLE
+    return value
 
 
 def _editor_url(value: Any) -> str:
@@ -364,6 +395,10 @@ class PanelSettings:
     screen_off_seconds: int = DEFAULT_SCREEN_OFF_SECONDS
     player_skin: str = PLAYER_SKIN_UNSET
     screen_rotation: int | None = None
+    # Whether that timeout also runs while music plays. None until somebody
+    # chooses, because the clients differ in what they do on their own; see
+    # `ClientProfile.screen_off_while_playing`.
+    screen_off_while_playing: bool | None = None
 
     @classmethod
     def from_stored(cls, stored: Mapping[str, Any] | None) -> PanelSettings:
@@ -385,6 +420,9 @@ class PanelSettings:
             screen_off_seconds=_screen_off(source.get(SETTING_SCREEN_OFF)),
             player_skin=_player_skin(source.get(SETTING_PLAYER_SKIN)),
             screen_rotation=_screen_rotation(source.get(SETTING_SCREEN_ROTATION)),
+            screen_off_while_playing=_choice(
+                source.get(SETTING_SCREEN_OFF_WHILE_PLAYING)
+            ),
         )
 
     def with_value(self, key: str, value: Any) -> PanelSettings:
@@ -401,6 +439,7 @@ class PanelSettings:
             SETTING_SCREEN_OFF: self.screen_off_seconds,
             SETTING_PLAYER_SKIN: self.player_skin,
             SETTING_SCREEN_ROTATION: self.screen_rotation,
+            SETTING_SCREEN_OFF_WHILE_PLAYING: self.screen_off_while_playing,
         }
 
     def as_payload(self) -> dict[str, Any]:
@@ -413,6 +452,8 @@ class PanelSettings:
         payload = self.as_stored()
         if self.screen_rotation is None:
             payload.pop(SETTING_SCREEN_ROTATION, None)
+        if self.screen_off_while_playing is None:
+            payload.pop(SETTING_SCREEN_OFF_WHILE_PLAYING, None)
         if not self.player_skin:
             payload.pop(SETTING_PLAYER_SKIN, None)
         return payload
@@ -576,6 +617,10 @@ class PanelStatus:
     # missing feature. The panel has no readable log, so this distinction is
     # the only way to tell those two apart from here.
     push_key_reported: bool = False
+    # Which board the firmware says it runs on, and "" for a panel that does
+    # not say. It is compared with the panel's profile and picks nothing by
+    # itself; see `board_matches` in `firmware_release.py`.
+    board: str = ""
     # The protocol the client says it speaks, and 0 for one that says
     # nothing. `app_version` is a release number and answers a different
     # question: it says when this build shipped, not what it understands.
@@ -622,6 +667,14 @@ class PanelStatus:
     display_jitter_us: float | None = None
     reset_reason: str = ""
 
+    @property
+    def names_a_build(self) -> bool:
+        """Return whether the panel has said anything about its firmware.
+
+        Until it has, a board it did not name is not an answer either.
+        """
+        return bool(self.board or self.app_version)
+
     @classmethod
     def from_report(cls, report: Mapping[str, Any]) -> PanelStatus:
         """Read one status report, ignoring anything malformed.
@@ -659,6 +712,7 @@ class PanelStatus:
             editor_url=_editor_url(report.get("editor_url")),
             push_key=_push_key(report.get("push_key")),
             push_key_reported=isinstance(report.get("push_key"), str),
+            board=_board(report.get("board")),
             contract_version=_contract_version(report.get("contract_version")),
             page=page if page in PAGES else "",
             uptime_seconds=None if uptime is None else float(uptime),

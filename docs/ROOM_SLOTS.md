@@ -49,7 +49,7 @@ everything below.
 | 5 | Every element has a stored label; empty falls back to `friendly_name` | The form stopped asking for one — a tile is named as Home Assistant names the entity |
 | 6 | The registry accepts **seven groups**; `light`, `switch`, `fan`, `climate` and `cover` have cards, `weather` and `sensor` are readings | Rewritten in version 6, extended one group at a time from version 7 — `fan` was the last, added after version 9 without moving it — see below |
 | 7 | The integration **normalizes capabilities** | Clients render from a plain list and never parse `supported_color_modes` |
-| 8 | Legacy **entity IDs** are preserved | Flashed ESP32 devices keep working without a reflash |
+| 8 | Legacy **entity IDs** are preserved | Superseded in version 9: the proxies they named are deleted, along with the firmware that was flashed against them |
 
 ### Decision 1, rewritten twice: there are no proxies
 
@@ -96,9 +96,11 @@ A panel now has a list with no fixed length. The form is one page of groups —
 Weather, Sensors, Lights, Switches, Climate devices, Covers — each a single selector
 holding every entity in it, which both adds and removes. The
 only ceiling is the client profile's `entity_limit`: 100 for the tablet, 64
-for the paired ESP32. They differ because the tablet's registry is parsed by a
+for the paired ESP32, 60 for the same firmware on the 4.3-inch board. They
+differ because the tablet's registry is parsed by a
 GTK application with a filesystem and never travels into a firmware image,
-while the ESP32's is parsed on the device by brace depth with no JSON library.
+while the ESP32's is parsed on the device by brace depth with no JSON library,
+and is no larger than the number of cells its grid has to put them in.
 
 Every element carries a `rid`: eight hex characters, minted once, never
 changed while the element lives and never handed out again after it is
@@ -183,6 +185,10 @@ class ClientProfile:
     controls: tuple[str, ...] = CONTROL_ORDER   # the registry's ceiling
     has_theme: bool = False         # draws with the `theme` block
     reports_diagnostics: bool = False
+    can_dim: bool = True            # the backlight has levels
+    screen_off_while_playing: bool = False  # until somebody chooses
+    board: str = ""                 # which board's published firmware it runs
+    esphome_package: bool = False   # may have been built with ESPHome
 
 
 # Not a client device: a source is where a Music Assistant player is bound and
@@ -194,13 +200,13 @@ T560 = ClientProfile(
     name="T560 panel",
     entity_limit=100,
     controls=("toggle", "brightness", "color_temp"),
+    screen_off_while_playing=True,
 )
 
 # The same board the classic firmware ran on. No colour temperature: there is
 # a tap and one long-press sweep per card, and the sweep is spent on
-# brightness. It is the only client with a theme and the only one that
-# reports diagnostics, because both are what contract version 9 moved off the
-# ESPHome native API.
+# brightness. Only the ESP32 clients have a theme and report diagnostics,
+# because both are what contract version 9 moved off the ESPHome native API.
 ESP32_S3_PANEL = ClientProfile(
     slug="esp32_s3_panel",
     name="ESP32-S3 panel",
@@ -208,14 +214,36 @@ ESP32_S3_PANEL = ClientProfile(
     controls=("toggle", "brightness"),
     has_theme=True,
     reports_diagnostics=True,
+    board="esp32-s3-4848s040",
+    esphome_package=True,
+)
+
+# The same firmware on the Waveshare ESP32-S3-Touch-LCD-4.3, so the same
+# controls. Its backlight only switches, and its grid has 60 cells.
+ESP32_S3_PANEL_43 = ClientProfile(
+    slug="esp32_s3_panel_43",
+    name='ESP32-S3 panel 4.3"',
+    entity_limit=60,
+    controls=ESP32_S3_PANEL.controls,
+    has_theme=True,
+    reports_diagnostics=True,
+    can_dim=False,
+    board="waveshare-s3-touch-lcd-4.3",
 )
 ```
+
+A **profile** says what a client can draw and a **board** says which image it
+can boot. They are kept apart because the second is what the release index,
+the firmware manifest and the image itself are labelled with; see
+[CONTRACT.md](CONTRACT.md#panel-firmware-endpoint).
 
 The controls a client actually draws are `target_capabilities &
 profile.controls`. A colour-temperature lamp is toggled and dimmed on the
 ESP32 panel and gets its full control set on the T560.
 
-`PANEL_PROFILES` is `(T560, ESP32_S3_PANEL)`. `SOURCE` is in `PROFILES` so a
+`PANEL_PROFILES` is `(T560, ESP32_S3_PANEL, ESP32_S3_PANEL_43)`, and the first
+of them is what `panel_profile` returns for a slug it does not know, so a new
+profile is appended. `SOURCE` is in `PROFILES` so a
 slug read back from storage resolves, and out of `PANEL_PROFILES` because it is
 not a device anybody adds — which is also what keeps `panel_profile("source")`
 and the long-gone `panel_profile("esp32_s3")` from resolving to something that
@@ -259,11 +287,10 @@ Step `controller` asks one question:
 Music Assistant player   [entity selector, domain=media_player, integration=music_assistant]
 ```
 
-The `esp32_s3` slots are not here. They are read by one client — an ESP32 on
-the classic firmware — and asking eight more fields of everybody who adds a
-source made a source look like a device with buttons on it, which is exactly
-the confusion the entry kinds are meant to avoid. A source is created with an
-empty slot list, and the slots are filled in from its options.
+It asks for no room controls, because a source has none: they belong to the
+panels that play from it, and asking for them here would make a source look
+like a device with buttons on it, which is exactly the confusion the entry
+kinds are meant to avoid.
 
 Step `user` is a menu only when there is something to choose between. With no
 source configured, a panel cannot be attached to anything, so the menu is
@@ -289,7 +316,7 @@ code in the panel process is involved; on a paired ESP32 it is an `mdns:`
 service in the firmware, with the MAC address as `panel_id`.
 
 This is why the service type is not T560-specific and never was: a second kind
-of panel needed a new `profile` record and nothing else.
+of panel needed a new `profile` record and nothing else, and so did a third.
 
 1. **`zeroconf`** — the unique ID is `panel_<panel_id>`, so a panel that is
    already configured only has its address updated.
@@ -332,7 +359,7 @@ opened.
 
 ## Capability normalization
 
-Resolved by the integration when a slot or a registry element is saved, and
+Resolved by the integration when a registry element is saved, and
 again when the target becomes available after being missing. The result is
 stored alongside the record, so it renders correctly even while its target is
 unavailable.
@@ -367,11 +394,9 @@ integration converts nothing; a card draws a bare degree sign. The fallbacks
 where an entity reports none are Home Assistant's own Celsius defaults, 7 to
 35 by 0.5.
 
-The last row is the registry's alone; a slot can only ever be a light or a
-switch, because the classic ESP32 firmware resolves the service domain of its
-four buttons while compiling. An element in the media player, cover or weather
-group is carried with no controls until a client has a card for it, and is
-ignored by every client until then.
+An element of the last row is still sent, with an empty list. A client that
+has a card for its domain draws a reading, as both panels do for `weather` and
+`sensor`, and a client that has none ignores the element.
 
 Every mode except `onoff` and `unknown` implies brightness in Home Assistant,
 so brightness is derived from the set difference, not from an allow-list.
@@ -379,9 +404,8 @@ so brightness is derived from the set difference, not from an allow-list.
 Some Home Assistant light groups expose their effective `brightness` or
 `color_temp_kelvin` state attributes without a complete
 `supported_color_modes` value. The integration uses those attributes as a
-fallback when the slot is configured or the integration is reloaded. It does
-not refresh the config sensor on every light state change, so the independent
-toggle control is not coupled to capability discovery.
+fallback. Only whether they are there counts and not what they say, so dimming
+a lamp changes none of its controls.
 
 ## Entities
 
@@ -417,22 +441,26 @@ lamp's colour temperature through it. A client now reads `controls`,
 
 ### Config sensor
 
-One per client: `sensor.<controller>_config` for the ESP32 slots, and
-`sensor.<panel>_config` for each panel. State is the constant `ok`;
-everything is in attributes, like the existing queue and playlist sensors.
+One per config entry: `sensor.<panel>_config` for each panel and
+`sensor.<source>_config` for each media player source. State is the constant
+`ok`; everything is in attributes, like the existing queue and playlist
+sensors.
 
-A client is sent only the room-control block it reads, so `slots` and
-`entities` never appear together. A panel gets:
+Both name the three entities a client reads. Only a panel's carries room
+controls, in `entities`, and this is what a tablet gets:
 
 ```json
 {
   "profile": "t560",
+  "player": "media_player.kitchen",
+  "queue": "sensor.controller_queue",
+  "playlists": "sensor.controller_playlists",
   "entity_limit": 100,
   "entities": [
     {
       "rid": "a3f1c92d",
       "entity": "light.desk_lamp",
-      "name": "DESK LAMP",
+      "name": "Desk lamp",
       "domain": "light",
       "controls": ["toggle", "brightness", "color_temp"],
       "min_kelvin": 2200,
@@ -440,67 +468,63 @@ A client is sent only the room-control block it reads, so `slots` and
     },
     {
       "rid": "7c04b1e9",
-      "entity": "switch.fan",
-      "name": "FAN",
+      "entity": "switch.coffee_machine",
+      "name": "Coffee machine",
       "domain": "switch",
       "controls": ["toggle"]
     }
   ],
-  "revision": 7,
+  "revision": 2988017141,
+  "contract_version": 9,
+  "skin_select": "select.kitchen_tablet_player_skin",
+  "player_playing": false,
   "settings": {
     "poll_interval_ms": 1000,
     "playlist_poll_interval_ms": 60000,
-    "screen_off_seconds": 30
+    "screen_off_seconds": 30,
+    "screen_off_while_playing": true,
+    "player_skin": "cassette"
   },
   "commands": {
     "display": {"state": "off", "at": 1756800000000},
     "restart": {"at": 1756800000200},
     "page": {"value": "room", "at": 1756800000300}
+  },
+  "room_states": {
+    "a3f1c92d": ["on"],
+    "7c04b1e9": ["off"]
   }
 }
 ```
 
-and the classic ESP32 gets the same thing with `slot_count` and `slots` in
-place of `entity_limit` and `entities`, and neither `settings` nor `commands`:
+An ESP32 panel gets the same with its own `profile` and `entity_limit`, and
+with a `theme` block besides. A source gets no more than this:
 
 ```json
 {
-  "profile": "esp32_s3",
-  "slot_count": 4,
-  "slots": [
-    {
-      "slot": 1,
-      "entity": "light.controller_slot_1",
-      "label": "DESK LAMP",
-      "controls": ["toggle", "brightness"],
-      "min_kelvin": 2000,
-      "max_kelvin": 6535
-    },
-    {
-      "slot": 2,
-      "entity": "switch.controller_slot_2",
-      "label": "FAN",
-      "controls": ["toggle"]
-    }
-  ],
-  "revision": 7
+  "profile": "source",
+  "player": "media_player.kitchen",
+  "queue": "sensor.controller_queue",
+  "playlists": "sensor.controller_playlists",
+  "revision": 2098342174,
+  "contract_version": 9
 }
 ```
 
-- Empty slots are **omitted**, not sent as nulls. A client renders what it
-  receives, in `slot` order. The registry is a list and has no empty places to
-  omit; it is rendered in the order it arrives.
+- `entities` is a list and is rendered in the order it arrives. A panel with
+  no room controls is sent an empty one, which is not the same as a source,
+  which is sent none.
 - `revision` is a checksum of the **layout** — everything above it, `entities`
   included — and not a counter: it changes whenever the layout changes and is
   stable across restarts without extra stored state. A client that sees an
-  unchanged revision skips re-layout. `settings` and `commands` are
-  deliberately outside it, because they are applied without rebuilding
-  anything.
-- `settings` and `commands` appear only on `panel` config sensors. The ESP32
-  applies nothing at runtime, so it is sent neither. The camera block stays on
-  the tablet: it is read by a daemon that never talks to Home Assistant. See
-  [CONTRACT.md](CONTRACT.md) for both blocks and for the endpoint a panel
-  reports its battery and display state to.
+  unchanged revision skips re-layout. Everything below it is deliberately
+  outside it, because it is applied without rebuilding anything.
+- `skin_select`, `player_playing`, `settings`, `theme`, `commands` and
+  `room_states` appear only on `panel` config sensors; a source is sent none
+  of them. The camera block stays on the tablet: it is read by a daemon that
+  never talks to Home Assistant. See
+  [CONTRACT.md](CONTRACT.md#config-sensor-attributes) for every key and for
+  the endpoint a panel reports its battery and display state to.
 
 Real attributes, not an encoded JSON string. The queue sensor's string form is
 kept for the queue only; see [CONTRACT.md](CONTRACT.md).
@@ -549,12 +573,12 @@ instead.
    its panel ID and that code.
 3. Home Assistant answers only for an **approved** pairing. Approval happens
    in the flow that adds the panel — as its **first** step, before the
-   controller and the slots — or, for a panel that already exists, through the
-   standard reauthentication prompt, which the endpoint raises the first time
-   an unapproved panel asks.
+   source and the room entities — or, for a panel that already exists, through
+   the standard reauthentication prompt, which the endpoint raises the first
+   time an unapproved panel asks.
 4. The first poll carrying the right code **confirms** the pairing. That is
    what the setup form waits for: it asks nothing else until the right device
-   has answered, so nobody maps six room controls for a tablet that turns out
+   has answered, so nobody chooses room entities for a tablet that turns out
    to be off. Five wrong codes cancel the approval and the form says so.
 5. A confirmed pairing does not yet hand anything over. The token is minted
    when the form is finished, and travels on the first poll after the panel's
@@ -599,51 +623,31 @@ reason the window is short and single-use rather than open.
 
 ## Client changes
 
-Everything in this section describes the **slot** model, which is what both
-clients still implement. Teaching them to read `entities` instead is a later
-phase and no part of it has been done: `firmware/**` and `clients/**` are
-untouched by the registry work apart from `T560_PANEL_CONTRACT_VERSION`, which
-is raised in step with this document because the two constants and the number
-at the top of [CONTRACT.md](CONTRACT.md) must never disagree.
-
-Until that phase lands, a panel receives a payload with no `slots` key and
-draws no room controls. **The two panels are not warned about it alike, and
-the difference is worth knowing while this is the state of the tree:**
-
-- the **paired ESP32** holds its number in a `contract_version` substitution
-  in `firmware/media-controller-paired.yaml`, which is out of scope here and
-  still reads 5. It therefore reports 5, Home Assistant sees a panel behind
-  the contract, and the repair issue described in
-  [CONTRACT.md](CONTRACT.md#version-compatibility) names it correctly;
-- the **T560 tablet** now reports 6 while still parsing `slots`, so no repair
-  issue is raised for it and its room page is simply empty with nothing on
-  screen to explain why. It is the one case in which the version number is
-  ahead of the build that carries it, and it lasts exactly as long as it takes
-  to teach `panel_config.c` to read `entities`. That work is step 2 of
-  [the registry order of work](#the-registry-contract-version-6).
+Both kinds of panel read `entities` from their config sensor, can draw a card
+for any element whose domain they know, and call the real entity. Neither has a
+number of room controls built into it, and neither reads a slot.
 
 ### T560
 
-- `app_config.h` — `PANEL_ROOM_COUNT` became `PANEL_ROOM_MAX`, a bound rather
-  than a count. A `PanelLayout` holds the three controller entities and up to
-  six `PanelRoom` records carrying entity, label, controls, and Kelvin bounds.
-- `app_config.c` — `config.ini` keeps `url`, `panel_id`, and the tablet-local
-  settings. The `[entities]`, `[labels]`, and `[room_features]` sections are
-  gone.
-- `panel_config.c` — parses `sensor.<panel_id>_config` and caches the accepted
-  payload in `~/.cache/t560-music-panel/layout.json`. Only a payload the panel
-  accepted is cached, so an unusable one never becomes the layout of the next
-  boot.
-- `application.c` — the config sensor is polled first in every cycle, at the
-  playlist interval; nothing else is requested until the layout arrives. A
-  changed `revision` quits the process, exactly as a `config.ini` change
-  already did, and the watchdog restarts it against the fresh cache within
-  about two seconds.
-- `panel_ui.c` — the tile grid is built from `layout.room_count` instead of six
-  static widgets. A tile offers the ADJUST sheet only when its slot reports
-  `brightness` or `color_temp`, and the sheet shows only those controls. The
-  icon follows the slot number, so a tile keeps its icon when the entity behind
-  it changes; the kicker text follows the proxy domain.
+- `app_config.h` — a `PanelLayout` holds the three controller entities and the
+  room controls in an array with no fixed length. `PANEL_ENTITY_LIMIT` is what
+  a payload is trusted up to and not a number of tiles.
+- `app_config.c` — `config.ini` keeps the Home Assistant address, the panel ID,
+  the config sensor's entity ID and the tablet-local settings. It names no room
+  entity and no label.
+- `panel_config.c` — parses the config sensor and caches the accepted payload
+  in `~/.cache/t560-music-panel/layout.json`. Only a payload the panel accepted
+  is cached, so an unusable one never becomes the layout of the next boot.
+- `application.c` — the config sensor is asked for first in every poll cycle,
+  and nothing else is requested until the first layout has arrived. When
+  `revision` changes and only names and icons moved, the page is repainted in
+  place. Anything else quits the process, exactly as a `config.ini` change
+  does, and the watchdog restarts it against the fresh cache within about two
+  seconds.
+- `panel_ui.c` — draws the cards where `panel_grid.c` says they were arranged,
+  one element each. A card offers the ADJUST sheet only when its element has something
+  to adjust, and the sheet shows only those controls. A card with no icon of
+  its own draws the one of its domain.
 
 Start-up has two paths. With a cached layout the window is built immediately,
 which is also what makes the panel usable while Home Assistant is down. Without
@@ -662,34 +666,39 @@ That work is not done.
 
 ### ESP32
 
-Done: the four button labels and the visibility of each button are read from
-`config_entity` on every API connection, with the `http_request` pattern the
-firmware already used for playlists. The four `text:` labels gained an `id:`,
-a `slot_label_parser` global walks the `slots` array by brace depth — the
-firmware has no JSON library — and `ui_load_room_config` applies the result
-behind the existing `ui_ready` guard. An empty slot hides its button; a missing
-config sensor leaves the compile-time labels in place.
+- `firmware/media-controller-paired.yaml` — polls the config sensor whose
+  entity ID it was given at pairing. When `revision` changes, the payload's
+  registry goes to the grid component; `room_states` goes to it from every
+  payload that differs from the last one.
+- `components/media_controller_grid/` — reads `entities` with the `json`
+  component and draws the cards on the grid the user arranged, one element
+  each. It also serves the layout editor.
 
-What cannot change without a reflash, and must be documented as a limit rather
-than promised away:
-
-- the entity ID each button reads and writes, because `platform: homeassistant`
-  and `homeassistant.service` resolve `${light1_entity}` at compile time;
-- the service domain per button (`light.toggle` vs `switch.toggle`);
-- the number of buttons and their absolute LVGL geometry;
-- per-button icons, which are compile-time image assets.
-
-**The substitution names `light1_entity`, `light2_entity`, `fan_entity`, and
-`ac_entity` must not be renamed.** The package is pulled by `ref` with
-`refresh: 1h`, so renaming a substitution breaks the next compile of every user
-who copied `media-controller.example.yaml`. Their meaning changes — they now
-point at slot proxies — but their spelling does not.
+No entity ID, service domain or number of cards is compiled into the image, and
+a picture chosen for a card is downloaded, so changing what is on the room page
+never needs a reflash. Only a new kind of card does. See
+[ESP32_PAIRED_CONTROLLER.md](ESP32_PAIRED_CONTROLLER.md#room-controls).
 
 ## Migration
 
-Config entry `VERSION` 1 → 2. `async_migrate_entry` rewrites `data` and
-`options` into the slot list, and renumbers the four proxies in the entity
-registry:
+Config entries are at version **4**, `ENTRY_VERSION` in `const.py`. Version 3
+dropped the "Media Controller – " prefix from a source's title. Version 4
+removes a source's slots: the stored block, the four version 1 keys that came
+before it, and the proxies of both. A panel entry only gets the new number.
+
+A panel created while panels were still config subentries has to be removed
+and added again: an entry and a subentry are different records. Its entities
+are cleaned up on the first load, and nothing else in Home Assistant is
+affected.
+
+### Version 1 to version 2 — history
+
+This is how four named entities became four slots. None of it runs any more:
+an entry still at version 1 goes straight to version 4, which removes what it
+finds of either.
+
+`async_migrate_entry` rewrote `data` and `options` into the slot list, and
+renumbered the four proxies in the entity registry:
 
 | Old key | New slot | `unique_id` before | `unique_id` after | Entity ID |
 | --- | --- | --- | --- | --- |
@@ -698,26 +707,22 @@ registry:
 | `fan_entity` | 3 | `{entry_id}_fan_entity` | `{entry_id}_slot_3` | unchanged |
 | `ac_entity` | 4 | `{entry_id}_ac_entity` | `{entry_id}_slot_4` | unchanged |
 
-The `unique_id` is rewritten rather than kept, so that one scheme covers every
-slot and no entity code carries a legacy branch. What the ESP32 actually reads
-is the **entity ID**, and changing a `unique_id` does not change it: the
-registry keeps the same row, so `light.<controller>_light_1` and the rest
-survive and no device needs a reflash. Only the display names become `Slot N`.
+The `unique_id` was rewritten rather than kept, so that one scheme covered
+every slot and no entity code carried a legacy branch. What the classic ESP32
+read was the **entity ID**, and changing a `unique_id` does not change that:
+the registry kept the same row, so `light.<controller>_light_1` and the rest
+survived and no device needed a reflash. Only the display names became
+`Slot N`.
 
-New installations get `light.<controller>_slot_1`. The two spellings coexist
-permanently and no code may assume either.
+New installations got `light.<controller>_slot_1`, and the two spellings lived
+side by side until contract version 9 deleted both.
 
-A slot number never shifts. A version 1 entry that configured only `ac_entity`
-migrates to slot 4, not slot 1, because the ESP32 button that read that proxy
-must keep reading it.
+A slot number never shifted. A version 1 entry that configured only
+`ac_entity` became slot 4, not slot 1, because the ESP32 button that read that
+proxy had to keep reading it.
 
-Labels are empty after migration, so tiles fall back to `friendly_name` until
-the user sets them.
-
-A panel created while panels were still config subentries has to be removed
-and added again: an entry and a subentry are different records. Its entities
-are cleaned up on the first load, and nothing else in Home Assistant is
-affected.
+Labels were empty after the migration, so tiles fell back to `friendly_name`
+until the user set them.
 
 ### Slots to registry: deliberately not migrated
 
@@ -745,8 +750,8 @@ So on the first load under version 6 a panel entry:
 - publishes a payload with an empty `entities` list until room entities are
   chosen.
 
-Nothing about a controller entry changes, and no controller migration is
-involved: `ENTRY_VERSION` stays 3.
+Nothing about a controller entry changed then, and no controller migration was
+involved: `ENTRY_VERSION` stayed 3 until contract version 9.
 
 ## Contract version 2
 
@@ -764,16 +769,18 @@ Changes to record in [CONTRACT.md](CONTRACT.md) before any code lands:
 
 ## Tests
 
-- `tests/test_transformations.py` — config payload construction, empty slots
-  omitted, the revision changing with the configuration, and which of `slots`
-  and `entities` each kind of client is sent.
+- `tests/test_transformations.py` — config payload construction, the revision
+  changing with the configuration, and that a panel is sent `entities`, a
+  source no room controls, and neither of them `slots`.
 - `tests/test_registry.py` — `rid` generation, stability across an entity
-  rename and non-reuse after a deletion; the 100 and 64 limits, an empty
+  rename and non-reuse after a deletion; the 100, 64 and 60 limits, an empty
   registry, and a registry exactly at its limit; Cyrillic labels.
 - `tests/test_profiles.py` — the capability normalization table above,
-  including `onoff`-only lights, missing targets, and a domain with no card.
-- `tests/test_migration.py` — v1 → v2 keeps every slot number and drops the
-  legacy keys, and a panel's slots are not migrated into the registry.
+  including `onoff`-only lights, missing targets, and a domain with no card;
+  and what each profile says about its hardware.
+- `tests/test_migration.py` — a source loses its slots block and the four
+  version 1 keys and keeps everything else, and a panel's slots are not
+  migrated into the registry.
 - `tests/test_pairing.py` — what guards the unauthenticated endpoint: single
   use, expiry, attempt limit, and that one panel's approval never serves
   another.
@@ -787,19 +794,22 @@ and the view that use them.
 
 ## Order of work
 
+These three steps are history: they built the slots, and contract version 9
+removed them.
+
 1. **Integration.** Done in `0.8.2`: profiles, migration, slot proxies with
    capability forwarding, config sensor, recorder exclusion, `strings.json`.
-   The ESP32 keeps working unchanged, because its entity IDs are preserved.
+   The ESP32 kept working unchanged, because its entity IDs were preserved.
 2. **T560.** Done: config sensor, dynamic tiles, offline cache, mDNS
    announcement, per-device identity, and pairing. `config.ini` became
    optional; only the token file remains, and the panel writes that itself.
 3. **ESP32 firmware.** Done: labels and tile visibility from the config
-   sensor, and the `config_entity` substitution that names it. Contract
-   version 2 is now recorded, with every consumer updated.
+   sensor, and the `config_entity` substitution that named it. Contract
+   version 2 was recorded, with every consumer updated.
 
-The ESP32 is not part of the pairing work: ESPHome holds its own token in
-`secrets.yaml`, which is edited where the device YAML is edited, not on the
-device.
+The ESP32 was not part of the pairing work: the classic firmware took its token
+from `secrets.yaml`, which was edited where the device YAML was edited, not on
+the device. The paired firmware that replaced it pairs as the tablet does.
 
 ### The registry, contract version 6
 
@@ -815,17 +825,38 @@ device.
    32 kB so that sixty-four Cyrillic names are not cut off in flight, and its
    room page is the grid below rather than four fixed buttons.
 4. **The grid the user arranges on the device.** The reason `rid` exists. Done
-   on both panels, and on the paired firmware **only** among the two ESP32
-   builds: the classic firmware has four buttons at absolute LVGL geometry,
-   resolves entity IDs and service domains while compiling, and cannot have
-   one. That is a property of the variant rather than an unfinished phase.
-   See [ROADMAP.md](ROADMAP.md) §4 and
-   [ESP32_PAIRED_CONTROLLER.md](ESP32_PAIRED_CONTROLLER.md#why-only-this-firmware-has-a-grid).
+   on both panels. The classic firmware never had one and could not have: it
+   resolved entity IDs and service domains while compiling. See
+   [ROADMAP.md](ROADMAP.md) §4 and
+   [ESP32_PAIRED_CONTROLLER.md](ESP32_PAIRED_CONTROLLER.md#why-a-grid-is-possible-at-all).
 
    The two grids share a document format and nothing else. It is version 1,
    `{"v":1,"cols":..,"rows":..,"cards":[{"x","y","w","h","rid","icon"}]}`,
-   with geometry in **cells** and identity in `rid`; each client honours the
-   grid size the document names and refuses a version it does not know. The
-   T560 draws 10 x 14 cells and the ESP32 8 x 8 of 60 px, and each stores it
-   the way its hardware allows — a file next to `config.ini` on the tablet, a
-   512-byte NVS blob on the ESP32.
+   with geometry in **cells** and identity in `rid`; each client refuses a
+   version it does not know, and the ESP32 also a grid that is not its own. The
+   T560 draws 10 x 14 cells and the ESP32 8 x 8 of 60 px — or, on the
+   4.3-inch board, 10 x 6 and 6 x 10 of 80 px — and each stores it the way its
+   hardware allows — a file next to `config.ini` on the tablet, an NVS blob of
+   about 500 bytes on the ESP32, one for each arrangement.
+5. **Two arrangements on the 4.3-inch board.** Done. The display is not
+   square, so the panel is arranged once for landscape and once for portrait,
+   and turning it switches between them. The line between the two follows the
+   registry:
+
+   - **per place**, and therefore separate: the cell and the span;
+   - **per card**, and therefore the same in both: the name and the icon,
+     which live in the registry under the `rid`, and everything the entity
+     decides, such as its controls.
+
+   An element added in Home Assistant gets the first free place in both
+   arrangements, two cells square or one where two do not fit, and one that is
+   removed leaves both. Where a grid is full, the new element waits in the
+   editor's list. The editor on the device edits the arrangement on screen, so
+   taking a card off the page there takes it off that one only, and it is not
+   put back. None of this automatic placing is copied to Home Assistant: a
+   panel that has just been wiped fills itself with default cards, and the
+   copy to restore has to survive that.
+
+   The 480 x 480 panel keeps its own older rule: an element added later waits
+   in the editor's list, and the card of a removed one stays until somebody
+   removes it.

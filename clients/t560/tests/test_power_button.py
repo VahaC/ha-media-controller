@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 import json
 from pathlib import Path
@@ -101,6 +102,338 @@ class HomeAssistantScreenOffTest(unittest.TestCase):
         self.assertIsNone(
             POWER_BUTTON.home_assistant_screen_off("/nonexistent/layout.json")
         )
+
+
+class PlaybackSettingTest(unittest.TestCase):
+    """Whether the timeout applies during music, and whether music plays,
+    arrive in the same cached payload as the timeout itself."""
+
+    # What this tablet did before the payload carried either.
+    UNCHANGED = (True, False)
+
+    def read(self, attributes):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "layout.json"
+            path.write_text(
+                attributes if isinstance(attributes, str)
+                else json.dumps({"attributes": attributes}),
+                encoding="utf-8",
+            )
+            return POWER_BUTTON.home_assistant_playback(str(path))
+
+    def test_reads_both_values(self):
+        for chosen in (True, False):
+            for playing in (True, False):
+                with self.subTest(chosen=chosen, playing=playing):
+                    self.assertEqual(
+                        self.read({
+                            "settings": {"screen_off_while_playing": chosen},
+                            "player_playing": playing,
+                        }),
+                        (chosen, playing),
+                    )
+
+    def test_a_payload_without_them_changes_nothing(self):
+        self.assertEqual(self.read({"settings": {}}), self.UNCHANGED)
+        self.assertEqual(self.read({}), self.UNCHANGED)
+
+    def test_nobody_has_chosen_while_music_plays(self):
+        self.assertEqual(
+            self.read({"settings": {}, "player_playing": True}), (True, True)
+        )
+
+    def test_a_chosen_setting_without_the_player_holds_nothing(self):
+        self.assertEqual(
+            self.read({"settings": {"screen_off_while_playing": False}}),
+            (False, False),
+        )
+
+    def test_only_a_boolean_is_a_choice(self):
+        for value in (None, 0, "false", [], {}):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.read({
+                        "settings": {"screen_off_while_playing": value},
+                        "player_playing": "true",
+                    }),
+                    self.UNCHANGED,
+                )
+
+    def test_an_unusable_cache_changes_nothing(self):
+        for contents in ("not json", "[]", "7", "{}",
+                         '{"attributes": []}',
+                         '{"attributes": {"settings": 1}}'):
+            with self.subTest(contents=contents):
+                self.assertEqual(self.read(contents), self.UNCHANGED)
+        self.assertEqual(
+            POWER_BUTTON.home_assistant_playback("/nonexistent/layout.json"),
+            self.UNCHANGED,
+        )
+
+
+class AutoOffVerdictTest(unittest.TestCase):
+    """What the inactivity timeout does once it has run out."""
+
+    def verdict(self, idle=31.0, seconds=30, motion=None, music=None,
+                off_while_playing=False):
+        return POWER_BUTTON.auto_off_verdict(
+            seconds, idle, motion, music, off_while_playing)
+
+    def test_nothing_happens_before_the_timeout(self):
+        self.assertIsNone(self.verdict(idle=29.9))
+        self.assertIsNone(self.verdict(idle=29.9, music=0.0))
+
+    def test_a_timeout_of_zero_never_acts(self):
+        for off_while_playing in (True, False):
+            self.assertIsNone(
+                self.verdict(idle=9999.0, seconds=0, music=0.0,
+                             off_while_playing=off_while_playing))
+
+    def test_silence_turns_the_display_off(self):
+        self.assertEqual(self.verdict(), POWER_BUTTON.AUTO_OFF)
+
+    def test_music_holds_the_display_when_the_setting_is_off(self):
+        self.assertEqual(self.verdict(idle=9999.0, music=0.0),
+                         POWER_BUTTON.HOLD_MUSIC)
+
+    def test_music_is_ignored_when_the_setting_is_on(self):
+        self.assertEqual(self.verdict(music=0.0, off_while_playing=True),
+                         POWER_BUTTON.AUTO_OFF)
+
+    def test_a_gap_between_tracks_is_bridged(self):
+        self.assertEqual(self.verdict(idle=600.0, music=2.0),
+                         POWER_BUTTON.HOLD_MUSIC)
+
+    def test_a_pause_gets_the_full_timeout(self):
+        self.assertEqual(self.verdict(idle=600.0, music=29.9),
+                         POWER_BUTTON.HOLD_MUSIC)
+        self.assertEqual(self.verdict(idle=600.0, music=30.0),
+                         POWER_BUTTON.AUTO_OFF)
+
+    def test_motion_holds_whatever_the_setting_says(self):
+        for off_while_playing in (True, False):
+            with self.subTest(off_while_playing=off_while_playing):
+                self.assertEqual(
+                    self.verdict(motion=5.0,
+                                 off_while_playing=off_while_playing),
+                    POWER_BUTTON.HOLD_MOTION)
+                self.assertEqual(
+                    self.verdict(motion=30.0,
+                                 off_while_playing=off_while_playing),
+                    POWER_BUTTON.AUTO_OFF)
+
+    def test_motion_during_music_does_not_change_the_reason(self):
+        self.assertEqual(self.verdict(motion=1.0, music=0.0),
+                         POWER_BUTTON.HOLD_MUSIC)
+
+
+class StopLoop(Exception):
+    """Ends the handler's endless loop at the end of a scenario."""
+
+
+class Tablet:
+    """The handler's main loop, on a clock and an X server that are ours.
+
+    `idle_timer` chooses between the two ways a tablet applies the timeout:
+    the handler reading the idle time through libXss, or the X server counting
+    on its own.
+    """
+
+    def __init__(self, idle_timer, seconds=30, off_while_playing=True,
+                 playing=False):
+        self.idle_timer = idle_timer
+        self.seconds = seconds
+        self.playback = (off_while_playing, playing)
+        self.now = 1000.0
+        self.start = self.now
+        self.last_input = self.now
+        self.level = POWER_BUTTON.DPMS_MODE_ON
+        self.stamp = 0
+        self.request = (None, None)
+        self.resets = []
+        self.lines = []
+
+    @property
+    def lit(self):
+        return self.level == POWER_BUTTON.DPMS_MODE_ON
+
+    def set_playback(self, off_while_playing, playing):
+        """What the panel caching a new payload looks like from here."""
+        self.playback = (off_while_playing, playing)
+        self.stamp += 1
+
+    def ask_dark(self):
+        """Somebody turns the *Screen* switch off in Home Assistant."""
+        self.request = ("off", None)
+
+    def _select(self, _readable, _writable, _failed, timeout):
+        self.now += timeout
+        elapsed = self.now - self.start
+        while self.steps and elapsed >= self.steps[0][0]:
+            self.steps.pop(0)[1](self)
+        if (not self.idle_timer and self.lit and self.seconds
+                and self.now - self.last_input >= self.seconds):
+            self.level = POWER_BUTTON.DPMS_MODE_OFF
+        if elapsed >= self.duration:
+            raise StopLoop
+        return [], [], []
+
+    def _reset(self):
+        self.resets.append((self.now - self.start, self.lit))
+        self.last_input = self.now
+
+    def _force(self, level):
+        self.level = level
+
+    def _request(self):
+        request, self.request = self.request, (None, None)
+        return request
+
+    def run(self, duration, *steps):
+        """Run the loop for some seconds, applying each step at its time."""
+        self.duration = duration
+        self.steps = sorted(steps, key=lambda step: step[0])
+        x11 = mock.Mock()
+        x11.XPending.return_value = 0
+        x11.XKeysymToKeycode.return_value = 124
+        x11.XGrabPointer.return_value = POWER_BUTTON.GRAB_SUCCESS
+        replaced = {
+            "x11": x11,
+            "xext": mock.Mock(),
+            "load_x_libraries": lambda: None,
+            "enable_idle_detection": lambda: self.idle_timer,
+            "idle_seconds": lambda: self.now - self.last_input,
+            "reset_idle_timer": self._reset,
+            "dpms_level": lambda: self.level,
+            "force_dpms": self._force,
+            "run_xset": lambda _arguments: None,
+            "screen_off_seconds": lambda: self.seconds,
+            "motion_wake_grace_seconds": lambda: 30,
+            "home_assistant_playback": lambda: self.playback,
+            "home_assistant_rotation": lambda: None,
+            "configured_screen_rotation": lambda: None,
+            "layout_cache_stamp": lambda: self.stamp,
+            "take_display_request": self._request,
+            "backlight_device": lambda: None,
+            "write_display_state": lambda _on, _brightness: None,
+            "log": self.lines.append,
+            "signal": mock.Mock(),
+            "display": None,
+            "root": 0,
+            "pointer_grabbed": False,
+            "display_off_at": 0.0,
+            "display_off_manual": True,
+        }
+        with mock.patch.multiple(POWER_BUTTON, **replaced), \
+                mock.patch.object(POWER_BUTTON.time, "monotonic",
+                                  lambda: self.now), \
+                mock.patch.object(POWER_BUTTON.select, "select",
+                                  self._select), \
+                mock.patch.object(POWER_BUTTON.os, "pipe",
+                                  return_value=(-1, -2)), \
+                mock.patch.object(POWER_BUTTON.os, "set_blocking",
+                                  create=True):
+            try:
+                POWER_BUTTON.main()
+            except StopLoop:
+                pass
+        return self
+
+
+def both_ways(test):
+    """Ask one rule of both ways a tablet applies the timeout."""
+
+    @functools.wraps(test)
+    def run(self):
+        for idle_timer in (True, False):
+            with self.subTest(idle_timer=idle_timer):
+                test(self, functools.partial(Tablet, idle_timer))
+
+    return run
+
+
+class ScreenOffWhilePlayingTest(unittest.TestCase):
+    """The client rule of docs/CONTRACT.md, through the loop that applies it."""
+
+    def held(self, tablet):
+        return [line for line in tablet.lines if "postponed" in line]
+
+    @both_ways
+    def test_an_old_payload_still_turns_the_display_off(self, tablet):
+        result = tablet(off_while_playing=True, playing=False).run(35)
+        self.assertFalse(result.lit)
+        self.assertEqual(result.resets, [])
+
+    @both_ways
+    def test_the_setting_on_turns_it_off_during_music(self, tablet):
+        result = tablet(off_while_playing=True, playing=True).run(35)
+        self.assertFalse(result.lit)
+        self.assertEqual(result.resets, [])
+        self.assertEqual(self.held(result), [])
+
+    @both_ways
+    def test_the_setting_off_keeps_it_on_during_music(self, tablet):
+        result = tablet(off_while_playing=False, playing=True).run(600)
+        self.assertTrue(result.lit)
+        self.assertEqual(len(self.held(result)), 1)
+
+    @both_ways
+    def test_the_setting_off_changes_nothing_in_silence(self, tablet):
+        result = tablet(off_while_playing=False, playing=False).run(35)
+        self.assertFalse(result.lit)
+        self.assertEqual(result.resets, [])
+
+    @both_ways
+    def test_a_pause_starts_the_full_timeout(self, tablet):
+        pause = (100, lambda panel: panel.set_playback(False, False))
+        for duration, lit in ((128, True), (135, False)):
+            result = tablet(off_while_playing=False, playing=True)
+            self.assertEqual(result.run(duration, pause).lit, lit)
+
+    @both_ways
+    def test_the_gap_between_two_tracks_is_not_a_pause(self, tablet):
+        steps = []
+        for end in range(60, 360, 60):
+            steps.append((end, lambda panel: panel.set_playback(False, False)))
+            steps.append((end + 4, lambda panel: panel.set_playback(False, True)))
+        result = tablet(off_while_playing=False, playing=True).run(360, *steps)
+        self.assertTrue(result.lit)
+        # One hold, not one per track.
+        self.assertEqual(len(self.held(result)), 1)
+
+    @both_ways
+    def test_turning_the_setting_on_lets_the_timeout_run(self, tablet):
+        change = (100, lambda panel: panel.set_playback(True, True))
+        result = tablet(off_while_playing=False, playing=True).run(135, change)
+        self.assertFalse(result.lit)
+
+    @both_ways
+    def test_nothing_here_lights_a_dark_display(self, tablet):
+        result = tablet(off_while_playing=True, playing=False).run(
+            120,
+            (10, Tablet.ask_dark),
+            (20, lambda panel: panel.set_playback(False, True)),
+            (30, lambda panel: panel.set_playback(True, True)),
+            (40, lambda panel: panel.set_playback(False, True)),
+        )
+        self.assertFalse(result.lit)
+        self.assertEqual(result.resets, [])
+
+    @both_ways
+    def test_a_request_turns_it_off_during_music(self, tablet):
+        result = tablet(off_while_playing=False, playing=True).run(
+            120, (60, Tablet.ask_dark))
+        self.assertFalse(result.lit)
+        self.assertTrue(all(lit for _, lit in result.resets))
+
+    @both_ways
+    def test_a_timeout_of_zero_changes_nothing(self, tablet):
+        for off_while_playing in (True, False):
+            result = tablet(seconds=0, playing=True,
+                            off_while_playing=off_while_playing).run(600)
+            self.assertTrue(result.lit)
+            self.assertEqual(result.resets, [])
+            self.assertEqual(self.held(result), [])
 
 
 class ScreenRotationTest(unittest.TestCase):

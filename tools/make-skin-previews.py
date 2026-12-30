@@ -12,7 +12,9 @@ Each image is a schematic of the layout it names, drawn from the same numbers
 the client draws with: the palettes in `clients/t560/src/panel_ui.c` and the
 widget geometry in `firmware/media-controller-ui.yaml`. It is a diagram of the
 arrangement, not a screenshot of a running device, which is what makes it
-reproducible from this file alone.
+reproducible from this repository alone. A board whose layout is a table in its
+own file under `firmware/boards/` is drawn from that table, once for each
+orientation, so its pictures move when the table does.
 
 Which skins exist is the client's own vocabulary, and the list lives on the
 client profile in `custom_components/media_controller/profiles.py`. The names
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 
 from PIL import Image, ImageDraw
 
@@ -54,6 +57,14 @@ T560_OUTPUT = os.path.join("clients", "t560", "data", "skins")
 # The ESP32-S3 screen is a fixed 480x480 square.
 ESP32_SIZE = (144, 144)
 ESP32_OUTPUT = os.path.join("components", "media_controller_grid", "previews")
+
+# The other ESP32-S3 screen, 800x480, hung either way round. The orientations
+# are the names of the two tables in the board file.
+WAVESHARE = "waveshare-s3-touch-lcd-4.3"
+WAVESHARE_LAYOUT = os.path.join("firmware", "boards", WAVESHARE + ".yaml")
+WAVESHARE_OUTPUT = os.path.join(ESP32_OUTPUT, WAVESHARE)
+WAVESHARE_SCREENS = {"landscape": (800, 480), "portrait": (480, 800)}
+WAVESHARE_LONGEST = 144
 
 
 # --------------------------------------------------------------- primitives
@@ -379,6 +390,185 @@ def esp32_cover_card(draw: ImageDraw.ImageDraw, s: float) -> None:
     circle(draw, (70 * s, 132.5 * s), 4 * s, fill=0x00CFFF)
 
 
+# ------------------------------------------------------- Waveshare skins
+#
+# The same three layouts on the 800x480 board. Every box is the row of that
+# widget in the board file; only colours, and how much of a label is text, are
+# decided here.
+
+Box = tuple[float, float, float, float]
+
+TABLE = re.compile(r"constexpr Row (\w+)\[\] = \{\n(.*?)\n\s*\};", re.DOTALL)
+TABLE_ROW = re.compile(
+    r"\{&(?:id\()?(\w+)\)?, (\d+), (\d+), (\d+), (\d+)(?:, \w+)?\},"
+)
+
+
+def layout_tables(path: str) -> dict[str, dict[str, Box]]:
+    """Read the tables of `ui_apply_layout`: orientation, widget, box."""
+    with open(path, encoding="utf-8") as stream:
+        text = stream.read()
+    return {
+        orientation: {
+            name: (int(x), int(y), int(x) + int(w), int(y) + int(h))
+            for name, x, y, w, h in TABLE_ROW.findall(rows)
+        }
+        for orientation, rows in TABLE.findall(text)
+    }
+
+
+def middle(box: Box) -> tuple[float, float]:
+    """Return the centre of a box."""
+    return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+
+
+def ring(draw: ImageDraw.ImageDraw, s: float, box: Box, start: int, end: int) -> None:
+    """Draw a progress arc that is part of the way round."""
+    radius = (box[2] - box[0]) / 2
+    arc(draw, middle(box), radius, start, end, 0x1A1A35, 1.5 * s)
+    arc(draw, middle(box), radius, start, start + (end - start) * 0.62, 0x00CFFF, 1.5 * s)
+
+
+def text_line(
+    draw: ImageDraw.ImageDraw, box: Box, share: float, color: int
+) -> None:
+    """Draw a centred line of text as a bar over `share` of its label."""
+    x, y = middle(box)
+    half = (box[2] - box[0]) * share / 2
+    thick = (box[3] - box[1]) * 0.22
+    rounded(draw, (x - half, y - thick, x + half, y + thick), thick, fill=color)
+
+
+def level(
+    draw: ImageDraw.ImageDraw, s: float, box: Box, share: float, knob: bool = False
+) -> None:
+    """Draw a bar or a slider filled up to `share` of its length."""
+    x, y = box[0] + (box[2] - box[0]) * share, middle(box)[1]
+    rounded(draw, (box[0], y - 1 * s, box[2], y + 1 * s), 1 * s, fill=0x141830)
+    rounded(draw, (box[0], y - 1 * s, x, y + 1 * s), 1 * s, fill=0x00CFFF)
+    if knob:
+        circle(draw, (x, y), 2.5 * s, fill=0x00CFFF)
+
+
+def button(
+    draw: ImageDraw.ImageDraw, box: Box, color: int, share: float = 1.0
+) -> None:
+    """Draw a button as a pill, `share` of its height tall."""
+    height = box[3] - box[1]
+    inset = height * (1 - share) / 2
+    rounded(
+        draw,
+        (box[0] + inset, box[1] + inset, box[2] - inset, box[3] - inset),
+        height * share / 2,
+        fill=color,
+    )
+
+
+def waveshare_classic(
+    draw: ImageDraw.ImageDraw, s: float, at: dict[str, Box]
+) -> None:
+    """page_player: the cover and its arc, with the controls beside them."""
+    left, top, right, bottom = cover = at["album_art_img"]
+    vertical_gradient(draw, cover, 0x243048, 0x0A0A14)
+    inset = (right - left) * 0.15
+    rounded(
+        draw,
+        (left + inset, top + inset, right - inset, bottom - inset),
+        6 * s,
+        fill=0x151A2B,
+    )
+    ring(draw, s, at["progress_arc"], 150, 390)
+
+    rounded(draw, at["btn_decoration"], 5 * s, fill=0x14162A)
+    text_line(draw, at["lbl_title"], 0.85, 0xFFFFFF)
+    text_line(draw, at["lbl_artist"], 0.6, 0x5588CC)
+    text_line(draw, at["lbl_volume"], 0.4, 0x334466)
+
+    for name in ("shuffle", "to_queue", "repeat", "vol_down", "to_playlists", "vol_up"):
+        button(draw, at["btn_" + name], 0x2A2A44, 0.8)
+    for name in ("prev", "next"):
+        button(draw, at["btn_" + name], 0x2A2A44)
+    button(draw, at["btn_play_pause"], 0x00CFFF)
+
+
+def waveshare_minimal_ring(
+    draw: ImageDraw.ImageDraw, s: float, at: dict[str, Box]
+) -> None:
+    """page_player_minimal: the cover as a disc inside a 270 degree arc."""
+    ring(draw, s, at["progress_arc_m"], 135, 405)
+
+    disc = at["art_clip_m"]
+    center = middle(disc)
+    radius = (disc[2] - disc[0]) / 2
+    circle(draw, center, radius, fill=0x22304C)
+    circle(draw, center, radius * 0.6, fill=0x101828)
+    circle(draw, center, radius * 0.16, fill=0x05060C)
+
+    # progress_dot_m, which ui_sync_progress keeps on the end of the arc.
+    angle = math.radians(135 + 270 * 0.62)
+    reach = (at["progress_arc_m"][2] - at["progress_arc_m"][0]) / 2 - 0.75 * s
+    circle(
+        draw,
+        (center[0] + reach * math.cos(angle), center[1] + reach * math.sin(angle)),
+        2.5 * s,
+        fill=0x00CFFF,
+    )
+
+    text_line(draw, at["lbl_title_m"], 0.8, 0xFFFFFF)
+    text_line(draw, at["lbl_artist_m"], 0.5, 0x5588CC)
+    for name in ("vol_down", "more", "vol_up"):
+        button(draw, at[f"btn_{name}_m"], 0x141830, 0.7)
+    for name in ("prev", "next"):
+        button(draw, at[f"btn_{name}_m"], 0x141830, 0.8)
+    button(draw, at["btn_play_pause_m"], 0x00CFFF)
+
+
+def waveshare_cover_card(
+    draw: ImageDraw.ImageDraw, s: float, at: dict[str, Box]
+) -> None:
+    """page_player_cover: a rounded cover square and a linear progress bar."""
+    left, top, right, bottom = cover = at["art_clip_c"]
+    inset = (right - left) * 0.18
+    rounded(draw, cover, 6 * s, fill=0x22304C)
+    rounded(
+        draw,
+        (left + inset, top + inset, right - inset, bottom - inset),
+        4 * s,
+        fill=0x101828,
+    )
+
+    text_line(draw, at["lbl_title_c"], 0.9, 0xFFFFFF)
+    text_line(draw, at["lbl_artist_c"], 0.6, 0x5588CC)
+    level(draw, s, at["progress_bar_c"], 0.62)
+    level(draw, s, at["slider_volume_c"], 0.42, knob=True)
+    for name in ("elapsed", "total"):
+        text_line(draw, at[f"lbl_{name}_c"], 0.6, 0x334466)
+    for name in ("to_queue", "shuffle", "repeat", "to_playlists", "vol_down", "vol_up"):
+        button(draw, at[f"btn_{name}_c"], 0x141830, 0.65)
+    for name in ("prev", "next"):
+        button(draw, at[f"btn_{name}_c"], 0x141830, 0.8)
+    button(draw, at["btn_play_pause_c"], 0x00CFFF)
+
+
+def waveshare_preview(paint, screen: tuple[int, int], table: dict[str, Box]):
+    """Draw one skin from its table, in the proportions of the screen."""
+    scale = WAVESHARE_LONGEST / max(screen)
+
+    def painted(draw: ImageDraw.ImageDraw, s: float) -> None:
+        width, height = (side * scale * s for side in screen)
+        draw.rectangle((0, 0, width, height), fill=hex_color(0x05060C))
+        paint(
+            draw,
+            s,
+            {
+                name: tuple(edge * scale * s for edge in box)
+                for name, box in table.items()
+            },
+        )
+
+    return render(tuple(round(side * scale) for side in screen), painted)
+
+
 # The name each drawing answers to. These are the contract's own spellings,
 # which is what the client reports on /api/skins and what the file is served
 # as; see the skin table in docs/CONTRACT.md.
@@ -388,6 +578,11 @@ ESP32_SKINS = {
     "minimal_ring": esp32_minimal_ring,
     "cover_card": esp32_cover_card,
 }
+WAVESHARE_SKINS = {
+    "classic": waveshare_classic,
+    "minimal_ring": waveshare_minimal_ring,
+    "cover_card": waveshare_cover_card,
+}
 
 
 def main() -> None:
@@ -395,6 +590,14 @@ def main() -> None:
         save(render(T560_SIZE, paint), T560_OUTPUT, name)
     for name, paint in ESP32_SKINS.items():
         save(render(ESP32_SIZE, paint), ESP32_OUTPUT, name)
+    tables = layout_tables(WAVESHARE_LAYOUT)
+    for name, paint in WAVESHARE_SKINS.items():
+        for orientation, screen in WAVESHARE_SCREENS.items():
+            save(
+                waveshare_preview(paint, screen, tables[orientation]),
+                WAVESHARE_OUTPUT,
+                f"{name}-{orientation}",
+            )
 
 
 if __name__ == "__main__":

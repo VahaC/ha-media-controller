@@ -40,7 +40,7 @@ substitutions:
   # an IP address if .local names are unreliable on your network.
   ha_url: "http://homeassistant.local:8123"
 
-  firmware_version: "0.6.22"
+  firmware_version: "0.7.0"
 
   # The version of docs/CONTRACT.md this firmware implements. firmware_version
   # says when this build shipped; this says what it understands, and it is the
@@ -61,8 +61,18 @@ substitutions:
   # `../components`.
   grid_component_source: "github://VahaC/ha-media-controller@main"
 
-# The interface — display, touchscreen, LVGL pages, theme — lives next to this
-# file. See its header for the names the two halves agree on.
+  # Which hardware this is: the name of a file under boards/, and the slug the
+  # firmware manifest is checked against before an update is written. An
+  # existing device YAML names neither of these two and stays the 480x480 panel
+  # it has always been.
+  board: esp32-s3-4848s040
+
+  # The client profile Home Assistant knows this hardware by. It decides which
+  # controls and which grid the integration offers; see docs/CONTRACT.md.
+  panel_profile: esp32_s3_panel
+
+# The interface — LVGL pages, theme, and through it the board — lives next to
+# this file. See its header for the names the two halves agree on.
 packages:
   ui: !include media-controller-ui.yaml
 
@@ -78,8 +88,9 @@ external_components:
       - media_controller_grid
       - media_controller_provision
       - media_controller_push
-      # -- A fork of the stock display driver, and only for one option it does
-      # -- not offer: the size of the bounce buffer. See its header. --
+      # -- A fork of the stock driver of the 480x480 panel, for what the stock
+      # -- one does not offer. See its header. A board that needs another
+      # -- driver names it in its own board file. --
       - st7701s
 
 esphome:
@@ -357,7 +368,7 @@ web_server_base:
 media_controller_provision:
   id: panel_provision
   port: 80
-  profile: esp32_s3_panel
+  profile: ${panel_profile}
   panel_name: ${friendly_name}
   contract_version: ${contract_version}
   version: "${firmware_version}"
@@ -383,6 +394,14 @@ media_controller_grid:
     - classic
     - minimal_ring
     - cover_card
+  # What rebuild_room_grid below writes the cards in: the text, a large value,
+  # and a large value on a wide card. The editor draws its preview at the sizes
+  # these have on this board. The grid itself is the board file's, and the
+  # defaults are the 480x480 panel's.
+  fonts:
+    - roboto_16
+    - roboto_30
+    - roboto_36
 
 # -------------------- DISCOVERY --------------------
 # What makes Home Assistant offer to add this device. The integration reads
@@ -401,7 +420,7 @@ mdns:
       port: 80
       txt:
         panel_id: !lambda return get_mac_address();
-        profile: esp32_s3_panel
+        profile: ${panel_profile}
         name: ${friendly_name}
 
 sensor:
@@ -648,6 +667,18 @@ globals:
     type: uint64_t
     restore_value: false
     initial_value: "0"
+
+  # -- Whether music is playing, for the screen timeout, which runs on every
+  # -- page. Both payloads write it and the last one to speak wins: the player
+  # -- payload is the quicker, but is polled only on the pages that draw it,
+  # -- and the config payload is read on all of them. player_state keeps the
+  # -- player payload as its only writer, so this redraws nothing. An
+  # -- integration that sends no `player_playing` leaves it to the player
+  # -- payload alone. --
+  - id: player_playing
+    type: bool
+    restore_value: false
+    initial_value: "false"
 
   # -- The longest single payload application since the last status report:
   # -- the parse, plus every publish_state it makes and every widget update
@@ -1800,6 +1831,7 @@ script:
             return;
           }
           std::string state = id(json_field)(payload, "state");
+          if (!state.empty()) id(player_playing) = state == "playing";
           if (!state.empty() &&
               state != id(player_state).state) {
             id(player_state).publish_state(state);
@@ -2207,6 +2239,18 @@ script:
           id(pending_commands) = "";
           id(layout_changed) = false;
 
+          // -- Corrects the flag on the pages that do not poll the player;
+          //    see player_playing among the globals. Read ahead of the digest,
+          //    because the player payload writes the flag too: a document
+          //    identical to the last one can still have it to put right, and
+          //    nothing else. Reading the rest again would not be free, since
+          //    it takes back a value a finger has just swept on a card. --
+          std::string playing = id(json_field)(payload,
+                                               "player_playing");
+          if (playing == "true" || playing == "false") {
+            id(player_playing) = playing == "true";
+          }
+
           // -- An identical document changes nothing, and the actions after
           //    this one all read the three globals just cleared: with nothing
           //    pending and no flag raised, every one of them is a no-op. So
@@ -2317,6 +2361,14 @@ script:
                 if (seconds > 3600) seconds = 3600;
               }
               id(screen_off_seconds) = (uint32_t) seconds;
+            }
+            // -- Whether that timeout runs while music plays. Absent
+            //    until somebody chooses, and absent leaves what is
+            //    stored alone, like the skin above. --
+            v = id(json_field)(settings,
+                               "screen_off_while_playing");
+            if (v == "true" || v == "false") {
+              id(screen_off_while_playing) = v == "true";
             }
           }
 
@@ -2754,9 +2806,15 @@ script:
             - light.turn_on: backlight
             - lvgl.resume:
             - lambda: id(screen_last_active_ms) = millis();
+      # -- Skipped on a backlight that is only on or off. ESPHome would drop
+      # -- the level and keep the "turn on", lighting a screen that was asleep
+      # -- over a command that asked for something else. --
       - if:
           condition:
-            lambda: return id(want_brightness) >= 0;
+            lambda: |-
+              return id(want_brightness) >= 0 &&
+                     id(backlight).get_traits().supports_color_capability(
+                         light::ColorCapability::BRIGHTNESS);
           then:
             - light.turn_on:
                 id: backlight
@@ -2827,11 +2885,11 @@ script:
   # ════════════════════════════════════════════════════════════
   # THE ROOM GRID
   # ════════════════════════════════════════════════════════════
-  # Eight columns by eight rows of exactly 60 px, over the whole 480x480
-  # screen. That is why page_room_grid carries no heading and no "tap to
-  # toggle" hint: with them the work area is about 405 px and a row collapses
-  # to 50. The hint stops being true the moment a person arranges the page
-  # themselves, anyway.
+  # Whole cells over the whole screen: eight by eight of 60 px on the 480x480
+  # panel, and what the board file says on any other. That is why
+  # page_room_grid carries no heading and no "tap to toggle" hint: with them
+  # the work area is about 405 px and a row collapses to 50. The hint stops
+  # being true the moment a person arranges the page themselves, anyway.
   #
   # This page is drawn here rather than in media-controller-ui.yaml for the
   # same reason page_pairing is: it is about talking to Home Assistant rather
@@ -2846,6 +2904,23 @@ script:
   # heap here (ESPHome sets LV_USE_STDLIB_MALLOC to LV_STDLIB_CUSTOM), which
   # makes the churn possible rather than acceptable.
 
+  # -- Called by apply_screen_rotation in the interface package once the screen
+  # -- has its new shape, at boot and on every rotation after it. The one at
+  # -- boot comes before the on_boot of this file, so before the room grid has
+  # -- its listeners: it only chooses the arrangement, and the page is built
+  # -- once, by that on_boot. Later the grid redraws the page itself, and only
+  # -- when another arrangement came on screen: half a turn leaves it alone,
+  # -- and so does any turn of a square panel.
+  # --
+  # -- The other arrangement may show a weather card this one did not, and its
+  # -- forecast is otherwise up to half an hour away. --
+  - id: room_orientation_changed
+    then:
+      - lambda: |-
+          if (id(room_grid)->set_portrait(id(layout_portrait))) {
+            id(last_forecast_poll_ms) = 0;
+          }
+
   - id: rebuild_room_grid
     then:
       - lambda: |-
@@ -2856,6 +2931,12 @@ script:
 
           lv_obj_t *root = (lv_obj_t *) id(room_grid_root);
           lv_obj_clean(root);
+
+          // -- Every length below is given as it is on a cell of 60 px, and
+          //    `px` makes it this board's. The fonts are the board's own
+          //    already. --
+          const int cell = id(room_grid)->cell();
+          auto px = [](int length) { return id(room_grid)->px(length); };
 
           // -- An empty grid says so rather than showing a blank screen that
           //    reads as a broken device. --
@@ -2876,13 +2957,16 @@ script:
             const auto &card = cards[i];
             const auto *entry = id(room_grid)->entry(card.rid);
 
-            // -- The cell is exactly 60 px. The card leaves three of them on
-            //    each side unpainted, so two neighbours read as two cards
-            //    rather than one slab; the geometry underneath is still whole
-            //    cells. --
+            // -- The card leaves three pixels of its cells unpainted on each
+            //    side, so two neighbours read as two cards rather than one
+            //    slab; the geometry underneath is still whole cells. --
+            const int tile_w = card.w() * cell - px(6);
+            const int tile_h = card.h() * cell - px(6);
+            const int text_w = card.w() * cell - px(16);
             lv_obj_t *tile = lv_obj_create(root);
-            lv_obj_set_pos(tile, card.x() * 60 + 3, card.y() * 60 + 3);
-            lv_obj_set_size(tile, card.w() * 60 - 6, card.h() * 60 - 6);
+            lv_obj_set_pos(tile, card.x() * cell + px(3),
+                           card.y() * cell + px(3));
+            lv_obj_set_size(tile, tile_w, tile_h);
             lv_obj_set_user_data(tile, (void *) (uintptr_t) i);
             lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
             // -- lv_obj_create leaves an object unclickable, and a card that
@@ -2919,7 +3003,7 @@ script:
                 entry != nullptr &&
                 entry->domain == media_controller_grid::DOMAIN_WEATHER;
             lv_obj_set_style_pad_all(tile, 0, 0);
-            lv_obj_set_style_radius(tile, card.w() >= 2 ? 18 : 12, 0);
+            lv_obj_set_style_radius(tile, px(card.w() >= 2 ? 18 : 12), 0);
             lv_obj_set_style_bg_color(tile,
                                       is_weather ? lv_color_hex(0x2e5d8f)
                                                  : lv_color_hex(0x303050),
@@ -2971,7 +3055,8 @@ script:
             //    here is already 40x40, because this build sets
             //    LV_COLOR_16_SWAP and LVGL cannot transform a swapped
             //    RGB565 source. That is also why the download is a
-            //    pre-rendered variant rather than a PNG. --
+            //    pre-rendered variant rather than a PNG, and why it is the
+            //    one thing here that is 40 px on a larger cell too. --
             bool sensor_card =
                 entry != nullptr &&
                 entry->domain == media_controller_grid::DOMAIN_SENSOR;
@@ -3013,8 +3098,8 @@ script:
               art = id(card_icon_fan);
             }
 
-            // -- A one-cell card is 54 px of paint and has room for the icon
-            //    or the name, not both. The icon is the half that still says
+            // -- A one-cell card has room for the icon or the name, not
+            //    both. The icon is the half that still says
             //    what the card is at a glance. That rule is the same for
             //    every card type but two: a sensor or a weather block at one
             //    cell says its value, with the name where it fits beside it
@@ -3043,8 +3128,6 @@ script:
 
             const lv_font_t *room_font = id(roboto_16)->get_lv_font();
             int line_h = lv_font_get_line_height(room_font);
-            int tile_h = card.h() * 60 - 6;
-            int tile_w = card.w() * 60 - 6;
 
             lv_obj_t *icon = lv_image_create(tile);
             // -- The downloaded picture where there is one, and the flash
@@ -3056,8 +3139,8 @@ script:
                                        ? (const void *) downloaded
                                        : (const void *) art->get_lv_image_dsc());
             lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
-            // -- No icon where the value is the picture: on a compact card
-            //    54 px hold the name and the value and nothing else, and on
+            // -- No icon where the value is the picture: a compact card
+            //    holds the name and the value and nothing else, and on
             //    a sensor or a weather card the reading says more than
             //    artwork ever could — the T560 panel draws no icon-table
             //    artwork on a reading either — unless a person chose an
@@ -3071,8 +3154,8 @@ script:
               lv_obj_add_flag(icon, LV_OBJ_FLAG_HIDDEN);
             }
             int icon_y = !labelled ? 0
-                                   : (-12 - (reads ? 8 : 0) -
-                                      (int) forecast_rows * 20);
+                                   : -px(12 + (reads ? 8 : 0) +
+                                         (int) forecast_rows * 20);
             lv_obj_align(icon, LV_ALIGN_CENTER, 0, icon_y);
 
             // -- Decided before anything it places is created: the value
@@ -3081,10 +3164,10 @@ script:
             bool show_name = true;
             int value_y = 0;
             if (compact) {
-              int need = 4 + line_h + 2 + line_h + 4;
+              int need = px(4) + line_h + px(2) + line_h + px(4);
               show_name = need <= tile_h;
-              int zone_top = show_name ? 4 + line_h + 2 : 4;
-              int zone_bottom = tile_h - 4;
+              int zone_top = show_name ? px(4) + line_h + px(2) : px(4);
+              int zone_bottom = tile_h - px(4);
               int slack = zone_bottom - zone_top - line_h;
               value_y = zone_top + (slack > 0 ? slack / 2 : 0);
             }
@@ -3101,22 +3184,22 @@ script:
             lv_obj_t *weather_sub = nullptr;
             if (weather_large) {
               const lv_font_t *hero_font =
-                  tile_w >= 174 ? id(roboto_36)->get_lv_font()
+                  card.w() >= 3 ? id(roboto_36)->get_lv_font()
                                 : id(roboto_30)->get_lv_font();
               int hero_line = lv_font_get_line_height(hero_font);
-              int name_bottom = 4 + line_h + 2;
+              int name_bottom = px(4) + line_h + px(2);
               int forecast_top = forecast_rows > 0
-                                     ? tile_h - 4 -
-                                           (46 + (forecast_rows - 1) * 20 +
+                                     ? tile_h - px(4) -
+                                           (px(46 + (forecast_rows - 1) * 20) +
                                             line_h)
-                                     : tile_h - 4;
-              int total = hero_line + 4 + line_h;
+                                     : tile_h - px(4);
+              int total = hero_line + px(4) + line_h;
               int slack = forecast_top - name_bottom - total;
               int hero_y = name_bottom + (slack > 0 ? slack / 2 : 0);
 
               reading = lv_label_create(tile);
               lv_label_set_long_mode(reading, LV_LABEL_LONG_DOT);
-              lv_obj_set_width(reading, tile_w - 16);
+              lv_obj_set_width(reading, tile_w - px(16));
               lv_obj_set_style_text_align(reading, LV_TEXT_ALIGN_CENTER, 0);
               lv_obj_set_style_text_font(reading, hero_font, 0);
               lv_obj_set_style_text_color(reading, lv_color_hex(0xffffff), 0);
@@ -3125,7 +3208,7 @@ script:
 
               weather_sub = lv_label_create(tile);
               lv_label_set_long_mode(weather_sub, LV_LABEL_LONG_DOT);
-              lv_obj_set_width(weather_sub, tile_w - 16);
+              lv_obj_set_width(weather_sub, tile_w - px(16));
               lv_obj_set_style_text_align(weather_sub, LV_TEXT_ALIGN_CENTER,
                                           0);
               lv_obj_set_style_text_font(weather_sub, room_font, 0);
@@ -3133,11 +3216,11 @@ script:
                                           lv_color_hex(0xcfe3f7), 0);
               lv_label_set_text(weather_sub, "");
               lv_obj_align(weather_sub, LV_ALIGN_TOP_MID, 0,
-                           hero_y + hero_line + 4);
+                           hero_y + hero_line + px(4));
             } else if (reads || compact) {
               reading = lv_label_create(tile);
               lv_label_set_long_mode(reading, LV_LABEL_LONG_DOT);
-              lv_obj_set_width(reading, card.w() * 60 - 16);
+              lv_obj_set_width(reading, text_w);
               lv_obj_set_style_text_align(reading, LV_TEXT_ALIGN_CENTER, 0);
               lv_obj_set_style_text_font(reading, room_font, 0);
               lv_obj_set_style_text_color(reading, compact ? lv_color_hex(0xffffff)
@@ -3149,9 +3232,9 @@ script:
                 // -- Nothing above it: the icon is hidden, so the value
                 //    moves to the middle of the card and the name keeps the
                 //    bottom line. --
-                lv_obj_align(reading, LV_ALIGN_CENTER, 0, -8);
+                lv_obj_align(reading, LV_ALIGN_CENTER, 0, -px(8));
               } else {
-                lv_obj_align(reading, LV_ALIGN_BOTTOM_MID, 0, -26);
+                lv_obj_align(reading, LV_ALIGN_BOTTOM_MID, 0, -px(26));
               }
             }
 
@@ -3164,7 +3247,7 @@ script:
             for (uint8_t row = 0; row < forecast_rows; row++) {
               lv_obj_t *forecast = lv_label_create(tile);
               lv_label_set_long_mode(forecast, LV_LABEL_LONG_DOT);
-              lv_obj_set_width(forecast, card.w() * 60 - 16);
+              lv_obj_set_width(forecast, text_w);
               lv_obj_set_style_text_align(forecast, LV_TEXT_ALIGN_CENTER, 0);
               lv_obj_set_style_text_font(forecast, id(roboto_16)->get_lv_font(), 0);
               lv_obj_set_style_text_color(forecast, weather_large ? lv_color_hex(0xa9c3e0)
@@ -3174,13 +3257,13 @@ script:
               }
               lv_label_set_text(forecast, "");
               lv_obj_align(forecast, LV_ALIGN_BOTTOM_MID, 0,
-                           -46 - (int) row * 20);
+                           -px(46 + (int) row * 20));
             }
 
             if (labelled || (compact && show_name)) {
               lv_obj_t *name = lv_label_create(tile);
               lv_label_set_long_mode(name, LV_LABEL_LONG_WRAP);
-              lv_obj_set_width(name, card.w() * 60 - 16);
+              lv_obj_set_width(name, text_w);
               lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
               // -- roboto_16 and not montserrat: a registry name is whatever
               //    the user typed, and the Roboto faces in this build carry
@@ -3194,7 +3277,7 @@ script:
                 // -- On top, single line: the value below outranks it, and
                 //    at this size there is no second line to give. --
                 lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-                lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 4);
+                lv_obj_align(name, LV_ALIGN_TOP_MID, 0, px(4));
               } else if (weather_large) {
                 // -- A reading is headed by its name, the way the T560 panel
                 //    draws it: the location first, then the current
@@ -3202,9 +3285,9 @@ script:
                 //    hero below never moves. --
                 lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
                 lv_obj_set_style_text_color(name, lv_color_hex(0xf1f6fd), 0);
-                lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 4);
+                lv_obj_align(name, LV_ALIGN_TOP_MID, 0, px(4));
               } else {
-                lv_obj_align(name, LV_ALIGN_BOTTOM_MID, 0, -6);
+                lv_obj_align(name, LV_ALIGN_BOTTOM_MID, 0, -px(6));
                 // -- A long name wraps onto a second line where the card
                 //    has room for it, rather than being ellipsized where it
                 //    does not have to be. Exactly two lines are kept: the
@@ -3219,13 +3302,13 @@ script:
                 } else if (!sensor_card && !weather_large) {
                   if (reading != nullptr) {
                     lv_obj_align(reading, LV_ALIGN_BOTTOM_MID, 0,
-                                 -26 - line_h);
+                                 -px(26) - line_h);
                   }
                   for (uint8_t row = 0; row < forecast_rows; row++) {
                     lv_obj_t *day = lv_obj_get_child(tile, 2 + (int32_t) row);
                     if (day == nullptr) break;
                     lv_obj_align(day, LV_ALIGN_BOTTOM_MID, 0,
-                                 -46 - (int) row * 20 - line_h);
+                                 -px(46 + (int) row * 20) - line_h);
                   }
                   icon_y -= line_h;
                   lv_obj_align(icon, LV_ALIGN_CENTER, 0, icon_y);
@@ -3757,6 +3840,15 @@ script:
                                                                "version");
                           std::string path = id(json_field)(body, "path");
                           std::string md5 = id(json_field)(body, "md5");
+                          std::string board = id(json_field)(body, "board");
+                          // -- An integration that names no board knows only
+                          //    the first one, so its image is that panel's.
+                          //    Worked out while the configuration is read and
+                          //    not here: that board's name must not get into
+                          //    another's image, where make-web-installer.py
+                          //    looks for it. --
+                          const bool unnamed_is_ours =
+                              ${'true' if board == 'esp32-s3-4848s040' else 'false'};
                           if (status != "ok") {
                             ESP_LOGW("ota", "Home Assistant answered '%s'",
                                      status.c_str());
@@ -3770,6 +3862,19 @@ script:
                                      "installing either",
                                      id(want_update_version).c_str(),
                                      version.c_str());
+                            id(want_update_version) = "";
+                          } else if (board.empty() ? !unnamed_is_ours
+                                                   : board != "${board}") {
+                            // -- An image for other hardware carrying the
+                            //    right version number. Rollback would not
+                            //    undo it: it reaches Home Assistant over
+                            //    Wi-Fi, confirms itself, and leaves a black
+                            //    screen only a cable can fix. --
+                            ESP_LOGE("ota",
+                                     "The image offered is for board %s and "
+                                     "this panel is ${board}; not installing",
+                                     board.empty() ? "(not named)"
+                                                   : board.c_str());
                             id(want_update_version) = "";
                           } else if (md5.size() != 32 ||
                                      path.rfind(
@@ -3928,6 +4033,10 @@ script:
                     // -- lets Home Assistant notice a device running a build
                     // -- older than the contract it speaks. --
                     "\"contract_version\":${contract_version},"
+                    // -- Which hardware this is. Home Assistant offers a
+                    // -- firmware only while it agrees with the device type
+                    // -- this panel was added as. --
+                    "\"board\":\"${board}\","
                     "\"page\":\"" + id(current_page) + "\","
                     "\"uptime_seconds\":" +
                     std::to_string((unsigned) (millis() / 1000));
@@ -4016,7 +4125,7 @@ script:
                   // -- and no ESPHome device page. `desyncs` is the one that
                   // -- matters -- every count is a restarted DMA channel and
                   // -- a frame that visibly jumped -- and `fps` is what says
-                  // -- whether a pixel clock raised in the interface half
+                  // -- whether a pixel clock raised in the board file
                   // -- actually arrived. --
                   auto lcd = id(tft_display)->take_stats();
                   snprintf(buf, sizeof(buf),
@@ -4032,13 +4141,22 @@ script:
                     json += "\"reset_reason\":\"" + reason + "\"";
                   }
                   json += "}";
+                  // -- -1 is a backlight that exists and has no level to
+                  // -- write, which is how the contract spells it. Asked of
+                  // -- the light rather than of the board's name. --
+                  int brightness = -1;
+                  if (id(backlight).get_traits().supports_color_capability(
+                          light::ColorCapability::BRIGHTNESS)) {
+                    brightness =
+                        (int) (id(backlight).remote_values.get_brightness()
+                               * 100.0f);
+                  }
                   snprintf(buf, sizeof(buf),
                            ",\"display\":{\"available\":true,\"on\":%s,"
                            "\"brightness\":%d}}",
                            id(backlight).remote_values.is_on() ? "true"
                                                                : "false",
-                           (int) (id(backlight).remote_values.get_brightness()
-                                  * 100.0f));
+                           brightness);
                   json += buf;
                   id(last_report_page) = id(current_page);
                   return json;
@@ -4345,14 +4463,13 @@ lvgl:
     # -- from the layout in flash and the registry in the config sensor, and
     # -- rebuild_room_grid is the only thing that puts anything here.
     # --
-    # -- No heading and no hint. Eight rows of exactly 60 px need all 480, and
-    # -- "tap to toggle | hold lights to dim" stops being true the moment the
-    # -- person arranging the page decides what is on it. --
+    # -- No heading and no hint. The cells are whole ones and need the whole
+    # -- screen, and "tap to toggle | hold lights to dim" stops being true the
+    # -- moment the person arranging the page decides what is on it. --
     - id: page_room_grid
-      # -- Stated rather than assumed. A cell is exactly 60 px only if the
-      # -- grid starts at the very top left of the screen, and a page that
-      # -- inherited any padding would push all eight columns inwards and
-      # -- clip the eighth. --
+      # -- Stated rather than assumed. The cells fit only if the grid starts at
+      # -- the very top left of the screen, and a page that inherited any
+      # -- padding would push all the columns inwards and clip the last. --
       pad_all: 0
       border_width: 0
       on_load:
@@ -4368,8 +4485,9 @@ lvgl:
       widgets:
         - obj:
             id: room_grid_root
-            width: 480
-            height: 480
+            # -- Follows the screen when it is turned. --
+            width: 100%
+            height: 100%
             align: TOP_LEFT
             x: 0
             y: 0
@@ -4401,6 +4519,7 @@ lvgl:
     - id: page_pairing
       widgets:
         - label:
+            id: lbl_pairing_heading
             text: "MEDIA CONTROLLER"
             text_font: roboto_16
             text_color: 0x5588cc
@@ -4435,6 +4554,7 @@ lvgl:
     - id: page_updating
       widgets:
         - label:
+            id: lbl_update_heading
             text: "MEDIA CONTROLLER"
             text_font: roboto_16
             text_color: 0x5588cc
@@ -4442,6 +4562,7 @@ lvgl:
             y: 90
 
         - label:
+            id: lbl_update_title
             text: "UPDATING"
             text_font: roboto_36
             text_color: 0xffffff

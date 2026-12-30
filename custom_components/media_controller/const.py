@@ -113,8 +113,8 @@ DATA_PANELS = "panels"
 # sensor at the moment the panel saved a layout. See panel_layout.py.
 DATA_LAYOUTS = "layouts"
 # What the installer site publishes, and the verified images taken from it.
-# One per installation, shared by every panel: two panels moving to the same
-# build download it once. See panel_firmware.py.
+# One per installation, shared by every panel: two panels of one board moving
+# to the same build download it once. See panel_firmware.py.
 DATA_FIRMWARE = "firmware"
 
 # Version 1 keys. They survive only in async_migrate_entry.

@@ -91,9 +91,10 @@ removed in the same version; the entry migration deletes them. See
 
 A panel is any client that is paired rather than configured by hand. Two kinds
 exist: a tablet running the T560 application, and an ESP32 running the
-[paired firmware](ESP32_PAIRED_CONTROLLER.md). They behave identically here —
-the same form, and the device type either announced or picked from a list — so
-*the panel* below means either.
+[paired firmware](ESP32_PAIRED_CONTROLLER.md), on either of its
+[two boards](ESP32_PAIRED_CONTROLLER.md#supported-boards). They behave
+identically here — the same form, and the device type either announced or
+picked from a list — so *the panel* below means either.
 
 A panel **arrives by itself**, either by announcing itself over mDNS or by
 polling for a token it does not have yet. Home Assistant shows it as a
@@ -122,7 +123,8 @@ web server anyway — is asked directly whether the typed code is the one on its
 screen, before anything at all is created. Home Assistant then posts the token,
 its own address and the panel's config sensor to the device once the entry
 exists. This is the only way a panel installed from the web installer can be
-set up: it was never told where Home Assistant is, so it has nowhere to ask.
+set up the first time: it was never told where Home Assistant is, so it has
+nowhere to ask.
 
 **A panel that serves nothing** — the T560 tablet — collects the token on its
 next poll, a few seconds later, and switches into normal operation.
@@ -145,6 +147,13 @@ A new ESP32-S3 panel is installed from
 <https://vahac.github.io/ha-media-controller/> — a browser, a USB cable, and no
 ESPHome. It joins the network from that page and then appears here by itself.
 See [ESP32_PAIRED_CONTROLLER.md](ESP32_PAIRED_CONTROLLER.md).
+
+> [!IMPORTANT]
+> **Update the integration before adding a 4.3-inch panel.** An older one does
+> not know that board and stores the panel as a T560 tablet, which it stays
+> after the integration is updated. Such a panel has to be removed and paired
+> again, and the updated integration says so under **Settings → System →
+> Repairs**.
 
 That address is in Home Assistant too, where somebody holding a new board goes
 looking for it: *Add device* → **Install firmware on a new ESP32-S3 panel**. It
@@ -171,6 +180,16 @@ poll does not, the kind of panel and its name, so the pairing form asks for
 those two when the panel arrived by polling. The kind is defaulted from the
 identifier by `profile_from_panel_id`, and the name from the kind.
 
+**Check the Device type when the form asks for it.** A MAC address says that
+the panel is an ESP32 and not which board it is, so the form starts at
+*ESP32-S3 panel*, the 480x480 one; for the Waveshare board choose *ESP32-S3
+panel 4.3"*. The answer decides which firmware the panel is offered, how many
+room entities it may have, and whether it has a brightness control. It cannot
+be edited later: remove the panel and pair it again to change it. If it was
+wrong, a repair issue names the right one once the panel has reported which
+board it runs on; see [A panel added as the wrong device
+type](ESP32_PAIRED_CONTROLLER.md#a-panel-added-as-the-wrong-device-type).
+
 Each panel is its own config entry and its own Home Assistant device, with its
 own config sensor, linked to the source it reads. *Configure* on a panel device
 opens one page carrying the source choice and every room-entity list, so
@@ -191,7 +210,8 @@ There is no group for media players: a panel plays from the source chosen at
 the top of the same page, and that is the player it draws.
 
 Only the ceiling comes from the device type: 100 entities for a
-tablet, 64 for an ESP32 panel. Only the tablet offers colour temperature.
+tablet, 64 for the 480x480 ESP32 panel and 60 for the 4.3-inch one, which is
+one for every cell of its grid. Only the tablet offers colour temperature.
 
 Lights, switches and climate have cards on both panels. A thermostat is
 toggled with a tap and its setpoint is moved on the tablet's adjust sheet or
@@ -250,18 +270,23 @@ there is nothing to apply a progress-ring colour to.
 
 ### What an ESP32 panel reports about itself
 
-Seven more diagnostic sensors, again moved rather than added:
-`heap_free`, `heap_max_block`, `heap_min_free`, `heap_fragmentation`,
-`psram_free`, `loop_time` and `reset_reason`. They ride the status report the
-panel already sends, so they cost no extra request, and they are what makes a
-panel that reboots at three in the morning diagnosable without a serial cable.
+A set of diagnostic sensors: the state of its memory (`heap_free`,
+`heap_max_block`, `heap_min_free`, `heap_fragmentation`, `psram_free`), how long
+its work takes (`loop_time`, `http_ms`, `parse_ms`), how its display is doing
+(`display_fps`, `display_desyncs`, `display_flushes`, `display_jitter_us`),
+whether Home Assistant can push to it (`push_state`), and why it last restarted
+(`reset_reason`). They ride the status report the panel already sends, so they
+cost no extra request, and they are what makes a panel that reboots at three in
+the morning diagnosable without a serial cable. What each one says, and which
+two to enable on the 4.3-inch board, is under
+[Diagnostics](ESP32_PAIRED_CONTROLLER.md#diagnostics) in the panel's document.
 
-All of them except `reset_reason` are **disabled by default**: they are the
+All of them except `reset_reason` and `push_state` are **disabled by default**:
+they are the
 runtime internals a person enables while chasing a specific fault and disables
 again afterwards, not something a wall panel needs on. Enable the ones you want
 from each entity's settings. The device-health sensors beside them — battery,
-Wi-Fi signal, temperature, connected, last report, uptime, and `reset_reason`
-itself — stay enabled.
+Wi-Fi signal, temperature, connected, last report and uptime — stay enabled.
 
 `loop_time` is the longest **single** main-loop iteration in the last
 interval, not an average: that is the number a stutter shows up in.
@@ -347,17 +372,18 @@ They exist so that nothing on a wall-mounted panel has to be reached over SSH.
 | **Update interval** | How often the panel asks for player and room state. | yes |
 | **Library refresh interval** | How often it refreshes playlists. | yes |
 | **Screen timeout** | Inactivity before the display turns off; 0 never. | yes |
-| **Screen brightness** | Backlight level. | yes |
+| **Screen off while playing** | Whether that timeout also applies while music plays. | yes, off by default — on by default on the T560 |
+| **Screen brightness** | Backlight level. | on the 480x480 board; the 4.3-inch one has no such entity |
 | **Screen** | Backlight on or off, and what it currently is. | yes |
 | **Page** | Which page the panel shows, and sending it to another. | yes |
 | **Player skin** | Which of its layouts the panel draws. | yes, its three home layouts |
-| **Screen rotation** | Display and touch orientation in clockwise degrees. | yes, all quarter turns |
+| **Screen rotation** | Display and touch orientation in clockwise degrees. | yes, all quarter turns; on the 4.3-inch board it also chooses the landscape or the portrait layout |
 | **Restart panel app** | Restarts the application on the panel. | yes, reboots the device |
 | **Battery**, **Charging** | What the device reports about its power. | no — mains powered |
 | **Connected** | Whether the device is reporting at all. | yes |
 | **Uptime** | When the panel application last started. | yes |
 | **Last report** | When the device was last heard from. | yes |
-| **Wi-Fi signal**, **Temperature** | Diagnostics from the device. | no |
+| **Wi-Fi signal**, **Temperature** | Diagnostics from the device. | yes |
 | **Firmware** | The build the panel is on, and the one it could be on. | yes — the T560 has none |
 
 A panel reports only what it has, and Home Assistant leaves the rest unknown.
@@ -387,7 +413,18 @@ off on the tablet.
 **Screen brightness** is the one control the tablet can refuse. Writing the
 kernel's backlight device needs a permission the session user does not have by
 default, and the control stays unavailable where it is missing. Turning the
-display on and off works regardless: that goes through DPMS.
+display on and off works regardless: that goes through DPMS. The 4.3-inch ESP32
+panel is a different case: its backlight is only ever on or off, so it has the
+**Screen** switch and no brightness control at all.
+
+**Screen off while playing** says whether the screen timeout may turn the
+display off while music plays. Turned **on**, the timeout works during playback
+as it does in silence. Turned **off**, the display stays on while music plays,
+and a pause gives the full timeout from that moment. Until somebody chooses,
+the switch shows what the panel does on its own: off on both ESP32 boards, on
+on the T560. It limits the timeout and nothing else — the **Screen** switch and
+the tablet's Power button still turn the display off during playback — and it
+changes nothing while the timeout is 0.
 
 **Page** works both ways, like *Screen*: it shows the page a person navigated
 to on the tablet, and setting it sends the panel there. That is what makes a
@@ -410,7 +447,9 @@ within a second, and restarts nothing.
 **Screen rotation** follows the same stored-settings path. A T560 offers 0°
 and 180°; a paired ESP32 offers 0°, 90°, 180° and 270°. The display and touch
 coordinates change together. Until a value is selected, the client keeps its
-existing orientation.
+existing orientation. On the 4.3-inch ESP32 panel this is also the choice of
+layout: 0° and 180° are landscape, 90° and 270° portrait, and the room page
+keeps a separate arrangement for each.
 
 A paired ESP32 remembers the last skin it applied and restores it after a
 reboot, exactly as `config.ini` is the tablet's fallback. Until someone chooses
@@ -464,11 +503,12 @@ automation:
           value: 60
 ```
 
-Substitute the entity IDs Home Assistant gave your panel. Brightness needs the
-backlight permission described above; the timeout alone already helps, and a
-timeout of `0` at the other end keeps the panel lit all day. A panel that was
-asleep when the automation ran picks the values up on its next poll, because
-these are settings rather than commands.
+Substitute the entity IDs Home Assistant gave your panel. On a T560 brightness
+needs the backlight permission described above, and the 4.3-inch ESP32 panel
+has no brightness: leave those two actions out for it. The timeout alone
+already helps, and a timeout of `0` at the other end keeps the panel lit all
+day. A panel that was asleep when the automation ran picks the values up on its
+next poll, because these are settings rather than commands.
 
 ### Capabilities
 
@@ -598,7 +638,13 @@ fetches it from Home Assistant over the local network — it never talks to the
 internet — and keeps its Wi-Fi, its pairing, its token and its room layout,
 because an update writes the application partition and nothing else.
 
-Four things about that entity are worth knowing, because each of them looks
+There is one image per board, published under one version. Home Assistant reads
+the release for the panel's own board, taken from the device type it was added
+with, and offers it that image only. A panel that reports another board than
+that is offered nothing at all. The panel checks again before it downloads
+anything and refuses an image built for another board.
+
+Five things about that entity are worth knowing, because each of them looks
 like a bug from the outside:
 
 - **it can show a newer build on the installer page and offer nothing.** A
@@ -610,12 +656,18 @@ like a bug from the outside:
   client in it at all, so there is nothing to tell — it has to be moved
   forward once over USB from the installer page, and the repair issue says so.
   After that one install it never needs a cable again;
+- **a panel added as the wrong device type is offered nothing**, and the
+  entity reports its latest version as unknown. A repair issue says which board
+  the panel reports and which type to add it again as; see [A panel added as
+  the wrong device
+  type](ESP32_PAIRED_CONTROLLER.md#a-panel-added-as-the-wrong-device-type);
 - **an installation with no route to the internet is offered nothing**, and
   the entity reports its version as unknown rather than up to date. Home
   Assistant is the thing that downloads the image, so a Home Assistant that
   cannot reach the release genuinely has no update to give;
 - **a panel built as an ESPHome package ignores the Install button** from
-  firmware 0.6.6, and the offer stays where it was. On 0.6.0 to 0.6.5 it
+  firmware 0.6.6, and the offer stays where it was. This is about the 480x480
+  board; the 4.3-inch one is never built that way. On 0.6.0 to 0.6.5 it
   installs the build and then needs your Wi-Fi again. The dialog says which of
   the two applies, and the steps are in
   [Updating a panel built with ESPHome](ESP32_PAIRED_CONTROLLER.md#updating-a-panel-built-with-esphome). What is published is the factory image, and its
@@ -641,7 +693,7 @@ protocol is **Panel firmware endpoint** in [CONTRACT.md](CONTRACT.md).
 
 Read [CONTRACT.md](CONTRACT.md) before changing the payload shape of the queue
 or playlists sensors, the config sensor, the status report, or a service
-signature. Those changes reach both clients.
+signature. Those changes reach every client.
 
 ## Development
 

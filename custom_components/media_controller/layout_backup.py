@@ -1,12 +1,11 @@
 """The rules for the copy of its own grid that a panel leaves in Home Assistant.
 
-A T560 panel arranges its registry into a grid, and that arrangement lives on
-the tablet: it is edited there, in a small web page the panel serves, and Home
+A panel arranges its registry into a grid, and that arrangement lives on the
+panel: it is edited there, in a small web page the panel serves, and Home
 Assistant has no opinion about it. What Home Assistant has is somewhere
-durable to put a copy, which is the one thing the tablet cannot provide for
-itself. Wiping the tablet, reinstalling the application, or replacing it loses
-the file; a panel derives the same `panel_id` from the same machine, so it
-finds its copy again.
+durable to put a copy, which is the one thing the panel cannot provide for
+itself. Wiping it or installing it afresh loses the arrangement; a panel
+derives the same `panel_id` from the same machine, so it finds its copy again.
 
 Two things decide how that behaves, and both live here rather than in the view
 next to them, so that they can be tested without a Home Assistant runtime — the
@@ -15,7 +14,9 @@ same reason `contract.py` is a module of its own:
 * **the blob is opaque.** What is stored is the bytes the panel sent. Home
   Assistant never parses them, and no key inside them means anything here. The
   grid format belongs to the client that draws it, which may change it without
-  a change to `docs/CONTRACT.md`;
+  a change to `docs/CONTRACT.md`. That is also why a panel with an arrangement
+  for each orientation needed nothing here: both are in the one blob, and the
+  panel is what refuses a copy made for another grid;
 * **there is a ceiling.** Storing whatever a caller sends, without a limit,
   would let one panel grow the installation's storage file for as long as it
   cared to.

@@ -295,6 +295,12 @@ class LimitTests(unittest.TestCase):
         self.assertEqual(profiles.T560.entity_limit, 100)
         self.assertEqual(profiles.ESP32_S3_PANEL.entity_limit, 64)
 
+    def test_an_esp32_limit_is_the_cells_of_its_grid(self) -> None:
+        # One card takes at least one cell, so an element past this could be
+        # chosen in Home Assistant and never placed on the panel.
+        self.assertEqual(profiles.ESP32_S3_PANEL.entity_limit, 8 * 8)
+        self.assertEqual(profiles.ESP32_S3_PANEL_43.entity_limit, 10 * 6)
+
     def test_a_source_has_no_registry(self) -> None:
         self.assertEqual(profiles.SOURCE.entity_limit, 0)
         self.assertFalse(profiles.SOURCE.has_registry)

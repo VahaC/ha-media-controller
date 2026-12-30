@@ -201,15 +201,26 @@ class ClientConfigSensor(SensorEntity):
         # The room states served with the last write, to avoid rewriting the
         # sensor on events that moved nothing a panel draws.
         self._last_room_states: dict[str, list[Any]] | None = None
+        # The same two for the player this payload names. It is watched apart
+        # from the targets above because one word of it is served: a player
+        # reports its position and volume all the time, and every write here
+        # is a payload each panel reads again.
+        self._tracked_player = ""
+        self._untrack_player: Callable[[], None] | None = None
+        self._last_player_playing: bool | None = None
 
     async def async_added_to_hass(self) -> None:
-        """Re-publish whenever a proxy or a registry element changes."""
+        """Re-publish whenever the player or a registry element changes."""
         await super().async_added_to_hass()
         self.async_on_remove(
             self._client.async_add_listener(self._async_client_changed)
         )
         self.async_on_remove(self._async_stop_tracking)
+        self.async_on_remove(self._async_stop_tracking_player)
         self._async_track_targets()
+        self._async_track_player()
+        # Home Assistant writes the first state as soon as this returns.
+        self._last_player_playing = self._client.player_playing()
 
     @callback
     def _async_client_changed(self) -> None:
@@ -217,10 +228,13 @@ class ClientConfigSensor(SensorEntity):
 
         A registry element that followed its entity through a rename points at
         a different entity ID than the one being watched, so the subscription
-        is rebuilt before the payload is written.
+        is rebuilt before the payload is written. A source moved to another
+        player arrives here too.
         """
         self._async_track_targets()
+        self._async_track_player()
         self._last_room_states = self._client.room_states()
+        self._last_player_playing = self._client.player_playing()
         self.async_write_ha_state()
 
     @callback
@@ -275,6 +289,42 @@ class ClientConfigSensor(SensorEntity):
         if states == self._last_room_states:
             return
         self._last_room_states = states
+        self.async_write_ha_state()
+
+    @callback
+    def _async_track_player(self) -> None:
+        """Watch the player this payload names; a source watches none."""
+        player = self._client.watched_player
+        if player == self._tracked_player:
+            return
+        self._async_stop_tracking_player()
+        self._tracked_player = player
+        if player:
+            self._untrack_player = async_track_state_change_event(
+                self.hass, [player], self._async_player_changed
+            )
+
+    @callback
+    def _async_stop_tracking_player(self) -> None:
+        """Drop the current player subscription, if there is one."""
+        if self._untrack_player is not None:
+            self._untrack_player()
+            self._untrack_player = None
+        # Forgotten with the subscription: Home Assistant removes and adds the
+        # same object when this sensor is renamed, and has to find it unwatched.
+        self._tracked_player = ""
+
+    @callback
+    def _async_player_changed(self, event: Event) -> None:
+        """Write a new state when playback started or stopped.
+
+        Read from the state machine rather than from the event, so that what
+        is compared here is exactly what the payload would carry.
+        """
+        playing = self._client.player_playing()
+        if playing == self._last_player_playing:
+            return
+        self._last_player_playing = playing
         self.async_write_ha_state()
 
     @property

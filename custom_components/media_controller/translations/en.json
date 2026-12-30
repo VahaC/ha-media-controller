@@ -20,7 +20,7 @@
       },
       "install_firmware": {
         "title": "Install a new panel",
-        "description": "A new ESP32-S3 panel is installed from a web page, over USB. No ESPHome, no YAML and no configuration file.\n\n1. Open {installer_url} in desktop Chrome, Edge or Opera — the browser talks to the board directly, so the page has to be open on the computer the panel is plugged into.\n2. Connect the panel with a USB-C data cable, press **Connect**, then **Install**.\n3. Enter your Wi-Fi on the same page when the install finishes. The credentials go down the cable and are never sent anywhere.\n\nThe panel then shows a six-digit code and appears here as a discovered device by itself. Nothing else has to be added by hand."
+        "description": "A new ESP32-S3 panel is installed from a web page, over USB. No ESPHome, no YAML and no configuration file.\n\n1. Open {installer_url} in desktop Chrome, Edge or Opera — the browser talks to the board directly, so the page has to be open on the computer the panel is plugged into.\n2. Connect the panel with a USB-C data cable, choose your board on the page, press **Connect**, then **Install**.\n3. Enter your Wi-Fi on the same page when the install finishes. The credentials go down the cable and are never sent anywhere.\n\nThe panel then shows a six-digit code and appears here as a discovered device by itself. Nothing else has to be added by hand."
       },
       "pair": {
         "title": "Pair the panel",
@@ -29,6 +29,9 @@
           "pairing_code": "Pairing code",
           "profile": "Device type",
           "name": "Name"
+        },
+        "data_description": {
+          "profile": "The two ESP32-S3 panels look the same to Home Assistant, and this decides which firmware the panel is offered. ESP32-S3 panel is the square 480 x 480 board; ESP32-S3 panel 4.3\" is the 800 x 480 Waveshare one."
         }
       },
       "controller_link": {
@@ -131,6 +134,9 @@
     "switch": {
       "screen": {
         "name": "Screen"
+      },
+      "screen_off_while_playing": {
+        "name": "Screen off while playing"
       }
     },
     "sensor": {
@@ -317,6 +323,10 @@
       "title": "{name} is running an old build",
       "description": "This panel reports client contract {panel_contract}, and this version of Media Controller speaks contract {integration_contract}. The two no longer agree on what the config sensor carries, so the device ignores part of what Home Assistant sends it: the settings and the buttons on its device change nothing.\n\nInstall the current firmware over USB with the web installer at {installer_url}, then pair the panel again if it asks. The panel keeps its Wi-Fi credentials across an install. If this device was set up from an ESPHome package instead, run `esphome run` against your own device YAML: its `packages:` block re-downloads the maintained firmware and nothing in your configuration changes. A panel no longer appears in ESPHome Device Builder at all, because it no longer speaks the ESPHome native API.\n\nThis message clears itself once the panel reports the current contract."
     },
+    "panel_contract_outdated_installer": {
+      "title": "{name} is running an old build",
+      "description": "This panel reports client contract {panel_contract}, and this version of Media Controller speaks contract {integration_contract}. The two no longer agree on what the config sensor carries, so the device ignores part of what Home Assistant sends it: the settings and the buttons on its device change nothing.\n\nInstall the current firmware over USB with the web installer at {installer_url}, then pair the panel again if it asks. The panel keeps its Wi-Fi credentials across an install.\n\nThis message clears itself once the panel reports the current contract."
+    },
     "panel_never_reported_tablet": {
       "title": "{name} has never reported to Home Assistant",
       "description": "This panel has not sent a single status report since it was set up, so its Battery, Screen, Page and settings entities stay unavailable and nothing Home Assistant sends it is applied. That is what a build from before the status endpoint existed does: it cannot report, and it does not read the settings and commands sent to it. This version of Media Controller speaks contract {integration_contract}.\n\nBuild and deploy a new panel build on the tablet: run `clients/t560/build-tablet.cmd` and then `clients/t560/deploy-tablet.cmd` from a checkout of the repository. The full procedure is in `clients/t560/docs/BUILD_AND_INSTALL.md`, under \"Update an existing installation\".\n\nIf the device is simply switched off, ignore this: it clears itself the next time the panel reports."
@@ -324,6 +334,22 @@
     "panel_never_reported_firmware": {
       "title": "{name} has never reported to Home Assistant",
       "description": "This panel has not sent a single status report since it was set up, so its Battery, Screen, Page and settings entities stay unavailable and nothing Home Assistant sends it is applied. That is what a build from before the status endpoint existed does: it cannot report, and it does not read the settings and commands sent to it. This version of Media Controller speaks contract {integration_contract}.\n\nInstall the current firmware over USB with the web installer at {installer_url}, then pair the panel again if it asks. The panel keeps its Wi-Fi credentials across an install. If this device was set up from an ESPHome package instead, run `esphome run` against your own device YAML: its `packages:` block re-downloads the maintained firmware and nothing in your configuration changes. A panel no longer appears in ESPHome Device Builder at all, because it no longer speaks the ESPHome native API.\n\nIf the device is simply switched off, ignore this: it clears itself the next time the panel reports."
+    },
+    "panel_never_reported_installer": {
+      "title": "{name} has never reported to Home Assistant",
+      "description": "This panel has not sent a single status report since it was set up, so its Battery, Screen, Page and settings entities stay unavailable and nothing Home Assistant sends it is applied. That is what a build from before the status endpoint existed does: it cannot report, and it does not read the settings and commands sent to it. This version of Media Controller speaks contract {integration_contract}.\n\nInstall the current firmware over USB with the web installer at {installer_url}, then pair the panel again if it asks. The panel keeps its Wi-Fi credentials across an install.\n\nIf the device is simply switched off, ignore this: it clears itself the next time the panel reports."
+    },
+    "panel_wrong_board": {
+      "title": "{name} was added as the wrong device type",
+      "description": "This panel was added as **{device_type}**, but it reports the board `{reported_board}`, which is **{right_type}**. Home Assistant gives it no firmware until this is put right, because an image for another board would install and leave the screen black until somebody connects a USB cable.\n\nRemove this panel under **Settings → Devices & services → Media Controller**. It then shows a pairing code, and Home Assistant discovers it again. If the form asks for a device type, choose **{right_type}**. You choose its media player source and its room entities again.\n\nThis message clears itself when the panel is removed."
+    },
+    "panel_wrong_board_not_named": {
+      "title": "{name} was added as the wrong device type",
+      "description": "This panel was added as **{device_type}**, but its firmware {firmware} does not say which board it runs on. Every firmware for that board does, so this is an **{right_type}** on older firmware. Home Assistant gives it no firmware until this is put right, because an image for another board would install and leave the screen black until somebody connects a USB cable.\n\nRemove this panel under **Settings → Devices & services → Media Controller**. It then shows a pairing code, and Home Assistant discovers it again. If the form asks for a device type, choose **{right_type}**. Home Assistant can then offer it newer firmware. You choose its media player source and its room entities again.\n\nThis message clears itself when the panel is removed."
+    },
+    "panel_wrong_board_unknown": {
+      "title": "{name} runs on a board Media Controller does not know",
+      "description": "This panel was added as **{device_type}**, but it reports the board `{reported_board}`, and this version of Media Controller has no device type for that board. Home Assistant gives it no firmware until this is put right, because an image for another board would install and leave the screen black until somebody connects a USB cable.\n\nUpdate Media Controller and restart Home Assistant. If the panel still has a message here after that, it names the right device type to remove the panel and add it again as."
     }
   }
 }

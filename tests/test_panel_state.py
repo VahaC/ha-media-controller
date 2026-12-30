@@ -70,6 +70,38 @@ class SettingsTests(unittest.TestCase):
                 self.assertIsNone(settings.screen_rotation)
                 self.assertNotIn("screen_rotation", settings.as_payload())
 
+    def test_nobody_has_chosen_screen_off_while_playing_by_default(
+        self,
+    ) -> None:
+        settings = panel_state.PanelSettings.from_stored(None)
+        self.assertIsNone(settings.screen_off_while_playing)
+        self.assertNotIn("screen_off_while_playing", settings.as_payload())
+
+    def test_either_choice_survives_a_round_trip(self) -> None:
+        # False is a choice too, and must not be dropped with the absent one.
+        for chosen in (True, False):
+            with self.subTest(chosen=chosen):
+                settings = panel_state.PanelSettings().with_value(
+                    "screen_off_while_playing", chosen
+                )
+                self.assertIs(
+                    settings.as_payload()["screen_off_while_playing"], chosen
+                )
+                self.assertEqual(
+                    panel_state.PanelSettings.from_stored(settings.as_stored()),
+                    settings,
+                )
+
+    def test_anything_but_a_boolean_is_no_choice(self) -> None:
+        for value in (None, 0, 1, "on", "false", []):
+            with self.subTest(value=value):
+                settings = panel_state.PanelSettings.from_stored(
+                    {"screen_off_while_playing": value}
+                )
+                self.assertNotIn(
+                    "screen_off_while_playing", settings.as_payload()
+                )
+
     def test_an_unchosen_skin_is_left_out_of_the_payload(self) -> None:
         """A client that was never configured keeps its own fallback."""
         settings = panel_state.PanelSettings.from_stored(None)
@@ -375,6 +407,29 @@ class StatusReportTests(unittest.TestCase):
                     {"contract_version": value}
                 )
                 self.assertEqual(status.contract_version, 0)
+
+    def test_the_board_is_read_from_the_report(self) -> None:
+        for board in ("esp32-s3-4848s040", "waveshare-s3-touch-lcd-4.3"):
+            with self.subTest(board=board):
+                status = panel_state.PanelStatus.from_report({"board": board})
+                self.assertEqual(status.board, board)
+
+    def test_a_panel_that_names_no_board_is_silent(self) -> None:
+        for report in ({}, {"board": None}, {"board": ""}):
+            with self.subTest(report=report):
+                status = panel_state.PanelStatus.from_report(report)
+                self.assertEqual(status.board, "")
+
+    def test_an_unusable_board_is_not_taken_for_silence(self) -> None:
+        # Silence is what an older 480x480 panel sends and is given firmware.
+        # The name is also shown to a person in a repair issue.
+        for value in (
+            0, 43, True, False, [], {},
+            " ", "ESP32", "a b", "board`", "[x](http://y)", "\u00e9sp32", "a" * 65,
+        ):
+            with self.subTest(value=value):
+                status = panel_state.PanelStatus.from_report({"board": value})
+                self.assertEqual(status.board, panel_state.BOARD_UNREADABLE)
 
     def test_the_release_number_is_not_the_contract_version(self) -> None:
         """They answer different questions and are read separately."""

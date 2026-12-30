@@ -39,4 +39,5 @@ def exclude_attributes(hass: HomeAssistant) -> set[str]:
         "entities",
         "skin_select",
         "room_states",
+        "player_playing",
     }

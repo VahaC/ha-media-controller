@@ -13,7 +13,8 @@ interface, so t560-panel asks by writing a request file and this handler acts
 on it, deletes it, and publishes what the display is actually doing in a
 state file the panel reports back. The screen-off timeout arrives the same
 way: Home Assistant owns it, the panel caches the payload that carries it,
-and this handler re-reads that cache whenever it changes.
+and this handler re-reads that cache whenever it changes. So does whether the
+timeout applies while music plays, and whether music is playing.
 """
 
 import configparser
@@ -75,6 +76,11 @@ MAX_MOTION_WAKE_GRACE_SECONDS = 600
 # this long after an automatic screen off so that the transition alone cannot
 # turn the display back on.
 MOTION_SETTLE_SECONDS = 2.0
+# What auto_off_verdict answers once the timeout has run out. The last two
+# are holds, and their text is what the log says about them.
+AUTO_OFF = "off"
+HOLD_MUSIC = "while music is playing"
+HOLD_MOTION = "while there is motion"
 
 
 class XKeyEvent(ctypes.Structure):
@@ -165,6 +171,23 @@ def home_assistant_screen_off(path=LAYOUT_CACHE):
     if not isinstance(value, int) or isinstance(value, bool):
         return None
     return clamp_screen_off(value)
+
+
+def home_assistant_playback(path=LAYOUT_CACHE):
+    """Return whether the timeout applies during music, and whether it plays.
+
+    Absent or unusable values read as (True, False), which is what this tablet
+    did before either existed: the timeout applies, whatever is playing.
+    """
+    try:
+        document = json.loads(Path(os.path.expanduser(path)).read_text(encoding="utf-8"))
+        attributes = document["attributes"]
+        playing = attributes.get("player_playing") is True
+        chosen = attributes["settings"].get("screen_off_while_playing")
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError,
+            AttributeError):
+        return True, False
+    return chosen is not False, playing
 
 
 def home_assistant_rotation(path=LAYOUT_CACHE):
@@ -706,6 +729,36 @@ def blank_display(manual=False):
     note_display_off(manual)
 
 
+def music_holds(seconds, playing_ago, off_while_playing):
+    """Return whether music keeps the timeout from turning the display off.
+
+    `playing_ago` is how long ago music was last playing: 0 while it is, None
+    if it has not been. Counting from there rather than asking whether it is
+    playing now is what bridges the gap between two tracks, and what gives a
+    pause the full timeout.
+    """
+    return (not off_while_playing and playing_ago is not None
+            and playing_ago < seconds)
+
+
+def auto_off_verdict(seconds, idle, motion_ago, playing_ago,
+                     off_while_playing):
+    """Decide what the inactivity timeout does to a display that is on.
+
+    Returns None while it has not run out, AUTO_OFF when the display should
+    turn off, and otherwise the hold that postpones it. Music is asked first:
+    it is the steadier of the two, so movement that comes and goes during an
+    album does not write a log line each time.
+    """
+    if seconds <= 0 or idle < seconds:
+        return None
+    if music_holds(seconds, playing_ago, off_while_playing):
+        return HOLD_MUSIC
+    if motion_ago is not None and motion_ago < seconds:
+        return HOLD_MOTION
+    return AUTO_OFF
+
+
 def run_xset(arguments):
     subprocess.run(
         ["xset", *arguments],
@@ -776,6 +829,7 @@ def main():
     # Home Assistant owns the timeout; the panel caches the payload carrying
     # it, and a new timestamp on that cache is the signal to re-read.
     settings_stamp = layout_cache_stamp()
+    off_while_playing, playing = home_assistant_playback()
     # Keep external commands away from the wake-touch and power-button loop.
     rotation_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rotation")
     rotation_future = None
@@ -802,7 +856,9 @@ def main():
         grab_pointer()
         note_display_off(manual=True)
     last_motion = None
-    motion_hold = False
+    last_playing = None
+    # What is postponing the screen off, so that it is logged once.
+    hold = None
     grace_logged_at = None
     pressed = False
     press_started = 0.0
@@ -829,6 +885,7 @@ def main():
     log(
         f"started: keycode={keycode}, monitor_on={monitor_on}, "
         f"auto screen off={auto_off_state}, "
+        f"screen off while playing={off_while_playing}, "
         f"motion wake grace={motion_grace}s, "
         f"backlight={backlight or 'none writable'}"
     )
@@ -947,6 +1004,10 @@ def main():
             if stamp != settings_stamp:
                 settings_stamp = stamp
                 requested_rotation = home_assistant_rotation()
+                previous = off_while_playing
+                off_while_playing, playing = home_assistant_playback()
+                if off_while_playing != previous:
+                    log(f"screen off while playing={off_while_playing}")
                 requested = screen_off_seconds()
                 if requested != auto_off_seconds:
                     auto_off_seconds = requested
@@ -955,6 +1016,8 @@ def main():
                     apply_screen_off(auto_off_seconds, idle_detection)
                     log("auto screen off: " + describe_auto_off(
                         auto_off_seconds, idle_detection))
+            if playing:
+                last_playing = now
 
             if (rotation_future is None and requested_rotation is not None
                     and requested_rotation != rotation_applied and now >= rotation_retry
@@ -997,22 +1060,39 @@ def main():
                         note_display_off(manual=True)
                         log("backlight turned off externally")
 
+                playing_ago = (None if last_playing is None
+                               else now - last_playing)
                 if monitor_on and idle_detection and auto_off_seconds > 0:
                     idle = idle_seconds()
-                    motion_recent = (last_motion is not None
-                                     and now - last_motion < auto_off_seconds)
-                    if idle < auto_off_seconds:
-                        motion_hold = False
-                    elif motion_recent:
-                        if not motion_hold:
-                            motion_hold = True
-                            log(f"idle {idle:.1f}s: screen off postponed "
-                                "while there is motion")
-                    else:
-                        motion_hold = False
+                    motion_ago = (None if last_motion is None
+                                  else now - last_motion)
+                    verdict = auto_off_verdict(
+                        auto_off_seconds, idle, motion_ago, playing_ago,
+                        off_while_playing)
+                    if verdict == AUTO_OFF:
+                        hold = None
                         blank_display()
                         monitor_on = False
                         log(f"idle {idle:.1f}s: backlight off")
+                    else:
+                        if verdict is not None and verdict != hold:
+                            log(f"idle {idle:.1f}s: screen off postponed "
+                                f"{verdict}")
+                        hold = verdict
+                elif monitor_on and auto_off_seconds > 0:
+                    # The X server counts here, and restarting its countdown
+                    # is the only way to postpone it. Restarted for as long as
+                    # music plays, it then runs in full from the last moment
+                    # it did. Never on a dark display, which it could light.
+                    if music_holds(auto_off_seconds, playing_ago,
+                                   off_while_playing):
+                        if playing:
+                            reset_idle_timer()
+                        if hold is None:
+                            log(f"screen off postponed {HOLD_MUSIC}")
+                        hold = HOLD_MUSIC
+                    else:
+                        hold = None
 
                 if not monitor_on:
                     grab_pointer()

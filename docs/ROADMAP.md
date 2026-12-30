@@ -123,12 +123,12 @@ checklist at the end of its document.
 
 ## 3a. Installing a panel without a toolchain
 
-**Answered.** The paired firmware is published as one universal image and
-installed from a browser over USB: see **The web installer** in
+**Answered.** The paired firmware is published as one universal image per board
+and installed from a browser over USB: see **The web installer** in
 [ESP32_PAIRED_CONTROLLER.md](ESP32_PAIRED_CONTROLLER.md). Nothing personal is
 compiled into it — no Wi-Fi credentials, no Home Assistant address, no token,
-no API key, no update password — so one file serves everybody and publishing
-it leaks nothing.
+no API key, no update password — so one file serves everybody with that board
+and publishing it leaks nothing.
 
 Three things had to move for that to be possible, and they are worth knowing
 about because each one is a small contract of its own:
@@ -195,9 +195,9 @@ factory image the web installer publishes — and it is what would let a second
 transport exist again without touching a widget.
 `.github/workflows/firmware.yml` enforces the half of it that can be
 enforced: the interface package may contain no `homeassistant.` call and no
-substitution other than `asset_base_url`. The rest — the `cmd_` names, the
-payload-to-widget scripts and the state ids — is still a convention, and
-renaming one now breaks a compile rather than the other firmware.
+substitution other than `asset_base_url` and `board`. The rest — the `cmd_`
+names, the payload-to-widget scripts and the state ids — is still a convention,
+and renaming one now breaks a compile rather than the other firmware.
 
 ### What the removal took with it
 

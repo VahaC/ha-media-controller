@@ -1,0 +1,528 @@
+# Board: Waveshare ESP32-S3-Touch-LCD-4.3 (SKU 25948), an 800x480 panel.
+#
+# The Touch version only: the ESP32-S3-LCD-4.3 without "Touch" in its name is
+# the same board with nothing to press. What a board file is and which four ids
+# it owes the rest of the firmware is in the header of esp32-s3-4848s040.yaml.
+#
+# Written from the vendor's pin table and ESPHome's own model of this board,
+# and not yet run on one. Whatever is known only on paper says so below.
+
+external_components:
+  - source: ${grid_component_source}
+    refresh: 1d
+    components:
+      # -- A fork of the stock driver, for the same three additions the first
+      # -- board's driver carries. See components/mipi_rgb/. --
+      - mipi_rgb
+
+# -------------------- I2C --------------------
+# One bus for the touch controller and the port expander. 400 kHz, the fastest
+# the GT911 takes, rather than ESPHome's 50: a touch sample is 22 bytes on the
+# wire, which at 50 kHz holds the main loop for four milliseconds, and a drag
+# is one sample after another.
+i2c:
+  id: board_bus
+  sda: GPIO8
+  scl: GPIO9
+  frequency: 400kHz
+
+# -------------------- PORT EXPANDER --------------------
+# The CH422G drives the lines the ESP32-S3 has no pins left for:
+#
+#   EXIO1  touch reset
+#   EXIO2  backlight
+#   EXIO3  LCD reset
+#   EXIO4  SD card select, unused
+#   EXIO5  USB or CAN on the second connector, low is USB
+#
+# Nothing here orders the start-up because ESPHome's setup priorities already
+# do: the bus first, then this chip, then the backlight output, and the display
+# and the touchscreen last. Its first write drives every line low. That holds
+# both resets, leaves the backlight dark until the light turns it on, keeps the
+# second connector USB, and selects an SD card that nothing here talks to.
+#
+# It answers on a range of addresses, 0x20-0x27 and 0x30-0x3F, instead of one.
+# Nothing else can live there; the touch controller, at 0x5D, does not.
+ch422g:
+  - id: board_expander
+
+# -------------------- BACKLIGHT --------------------
+# On or off, and no brightness: EXIO2 enables the backlight driver, and an
+# expander on I2C cannot do PWM. The status report tells Home Assistant so by
+# sending a brightness of -1. Its name and restore mode are the first board's,
+# for the reasons given there.
+output:
+  - platform: gpio
+    id: backlight_output
+    pin:
+      ch422g: board_expander
+      number: 2
+      mode:
+        output: true
+
+light:
+  - platform: binary
+    output: backlight_output
+    id: backlight
+    internal: true
+    restore_mode: ALWAYS_ON
+
+# -------------------- DISPLAY --------------------
+# Pins, porches and the pixel clock come from the model. 1070x492 clocks at
+# 16 MHz are 30.4 frames a second.
+#
+# This panel asks more of PSRAM than the first one. Ten lines are 16000 bytes
+# here and 9600 there, with about the same time to refill them in: 669 us
+# against 647. That and a vertical back porch of 4 lines are where to look
+# first if the picture jumps; `desyncs` in the status report counts it.
+display:
+  - platform: mipi_rgb
+    id: tft_display
+    model: ESP32-S3-TOUCH-LCD-4.3
+    dimensions:
+      width: 800
+      height: 480
+    # -- Both explained in components/st7701s/st7701s.h. --
+    bounce_buffer_lines: 10
+    force_restart: false
+    auto_clear_enabled: false
+    update_interval: never
+
+# -------------------- TOUCHSCREEN --------------------
+# The reset line is what settles the address. A GT911 reads its interrupt pin
+# as it leaves reset and takes 0x5D or 0x14 accordingly, and it keeps the
+# answer until the next reset, so without this line it is whatever the last
+# power-up happened to leave.
+#
+# With an interrupt pin ESPHome stops polling, so a release whose read failed
+# would never be asked about again and the finger would stay down. The timeout
+# asks once more after the last touch it saw.
+touchscreen:
+  - platform: gt911
+    id: tft_touch
+    display: tft_display
+    interrupt_pin: GPIO4
+    touch_timeout: 250ms
+    reset_pin:
+      ch422g: board_expander
+      number: 1
+      mode:
+        output: true
+    on_touch:
+      - lambda: |-
+          // -- Any touch counts as activity: reset the sleep timer --
+          id(screen_last_active_ms) = millis();
+      - if:
+          condition:
+            lambda: return !id(backlight).remote_values.is_on();
+          then:
+            # -- Wake-up touch is consumed: turn on only the backlight.
+            # -- Keep LVGL paused until the finger/gesture is fully released,
+            # -- so this same interaction cannot click, long-press or swipe anything.
+            - light.turn_on: backlight
+    on_release:
+      - lambda: |-
+          // -- Start the inactivity timeout from the end of the wake gesture --
+          id(screen_last_active_ms) = millis();
+      - if:
+          condition:
+            lvgl.is_paused:
+          then:
+            # -- Resume only after release; the wake gesture is already finished. --
+            - lvgl.resume:
+
+# -------------------- ROOM GRID --------------------
+# Ten columns by six rows of 80 px fill the screen, and six by ten when it is
+# turned. Each has its own arrangement of the same cards. The skin pictures in
+# the editor are the ones drawn for this board.
+media_controller_grid:
+  columns: 10
+  rows: 6
+  cell: 80
+  portrait:
+    columns: 6
+    rows: 10
+  previews: waveshare-s3-touch-lcd-4.3
+
+# -------------------- FONTS --------------------
+# 217 pixels to the inch against 172, so the same text needs a quarter more of
+# them to be the same size in the hand.
+font:
+  - id: !extend roboto_16
+    size: 20
+  - id: !extend roboto_22
+    size: 28
+  - id: !extend roboto_30
+    size: 38
+  - id: !extend roboto_36
+    size: 46
+
+# -------------------- IMAGES --------------------
+# Downloaded at the size it is drawn at, and never scaled: see album_art_small
+# in media-controller-ui.yaml. It is one picture for the Minimal Ring disc and
+# the Cover Card square, in both orientations. The Classic cover is 480x480
+# already, which is the side of the square a cover gets here. The shuffle and
+# repeat icons stay 20x20: `resize:` only ever makes a PNG smaller.
+image:
+  - id: !extend album_art_small
+    resize: 400x400
+
+globals:
+  - id: !extend queue_row_pad
+    initial_value: '11'
+
+# -------------------- WIDGETS --------------------
+# What a widget looks like at this size, and nothing about where it is: strokes,
+# corners, and the round things whose radius is half of a size in the tables
+# below.
+lvgl:
+  style_definitions:
+    - id: !extend style_ctrl_btn
+      radius: 44
+    - id: !extend style_vol_btn
+      radius: 10
+    - id: !extend style_playlist_btn
+      radius: 32
+    - id: !extend style_play_btn
+      radius: 60
+      shadow_width: 25
+    - id: !extend style_min_ghost_pressed
+      radius: 32
+    - id: !extend style_min_circle
+      radius: 52
+    - id: !extend style_cover_ghost
+      radius: 32
+    - id: !extend style_cover_play
+      radius: 50
+      shadow_width: 18
+    # -- LVGL compiles in only the built-in sizes that some YAML names, and the
+    # -- tables below name theirs in C++. Nothing wears these. --
+    - id: style_montserrat_18
+      text_font: montserrat_18
+    - id: style_montserrat_20
+      text_font: montserrat_20
+    - id: style_montserrat_24
+      text_font: montserrat_24
+    - id: style_montserrat_28
+      text_font: montserrat_28
+    - id: style_montserrat_30
+      text_font: montserrat_30
+    - id: style_montserrat_36
+      text_font: montserrat_36
+
+  pages:
+    - id: !extend page_player
+      widgets:
+        # -- Nothing but the ring is drawn over the cover here, so it is dimmed
+        # -- half as much. --
+        - image:
+            id: !extend album_art_img
+            image_recolor_opa: 30%
+        - arc:
+            id: !extend progress_arc
+            arc_width: 5
+            indicator:
+              arc_width: 5
+
+    - id: !extend page_player_minimal
+      widgets:
+        - arc:
+            id: !extend progress_arc_m
+            arc_width: 5
+            indicator:
+              arc_width: 5
+        - obj:
+            id: !extend art_clip_m
+            radius: 200
+        # -- ui_sync_progress places the dot; its size is not in the tables. --
+        - obj:
+            id: !extend progress_dot_m
+            width: 18
+            height: 18
+            radius: 9
+            shadow_width: 12
+        # -- The dots sit on the baseline of their text, so the text goes up
+        # -- by as much as it takes to centre them. --
+        - button:
+            id: !extend btn_more_m
+            widgets:
+              - label:
+                  id: !extend lbl_more_m
+                  y: -10
+
+    - id: !extend page_player_cover
+      widgets:
+        - obj:
+            id: !extend art_clip_c
+            radius: 32
+        - bar:
+            id: !extend progress_bar_c
+            radius: 4
+            indicator:
+              radius: 4
+        # -- Ten pixels to look at and 64 to touch. --
+        - slider:
+            id: !extend slider_volume_c
+            radius: 5
+            ext_click_area: 27
+            indicator:
+              radius: 5
+            knob:
+              radius: 13
+              pad_all: 8
+
+    # -- Rows of 68 px instead of 42. --
+    - id: !extend page_playlists
+      widgets:
+        - roller:
+            id: !extend playlist_roller
+            text_line_space: 35
+
+# -------------------- LAYOUT --------------------
+# Where every widget is, in each of the two orientations. The square a cover or
+# a ring gets is 480x480, at the left of a landscape screen and at the top of a
+# portrait one; the controls have the 320x480 or 480x320 that is left. 0 and 180
+# degrees are landscape, 90 and 270 portrait.
+#
+# tests/test_board_layouts.py and tools/make-skin-previews.py read these tables,
+# so a row keeps its form: a widget, x, y, width and height in pixels from the
+# top left of the screen, and for a widget with text its font, `r` for Roboto
+# and `m` for Montserrat with the size in pixels. That test also
+# accounts for every widget that is in no table.
+script:
+  - id: ui_apply_layout
+    then:
+      - lambda: |-
+          enum Font : uint8_t { none, r20, r28, r38, r46, m18, m20, m24, m28, m30, m36 };
+          const lv_font_t *const fonts[] = {
+            nullptr,
+            id(roboto_16)->get_lv_font(),
+            id(roboto_22)->get_lv_font(),
+            id(roboto_30)->get_lv_font(),
+            id(roboto_36)->get_lv_font(),
+            &lv_font_montserrat_18,
+            &lv_font_montserrat_20,
+            &lv_font_montserrat_24,
+            &lv_font_montserrat_28,
+            &lv_font_montserrat_30,
+            &lv_font_montserrat_36,
+          };
+
+          // -- ESPHome keeps this one widget inside an object of its own. --
+          static lv_obj_t *roller;
+          roller = id(playlist_roller)->obj;
+
+          // -- Pointers to the widgets' variables, and a font by number, so that
+          // -- the tables are constants in flash. On the stack they would be a
+          // -- quarter of what the main loop has. --
+          struct Row {
+            lv_obj_t *const *widget;
+            int16_t x, y, w, h;
+            Font font = none;
+          };
+
+          static constexpr Row landscape[] = {
+            // -- page_player --
+            {&id(album_art_img), 0, 0, 480, 480},
+            {&id(progress_arc), 20, 20, 440, 440},
+            {&id(btn_shuffle), 488, 12, 64, 64},
+            {&id(btn_to_queue), 564, 12, 152, 64, m18},
+            {&id(btn_repeat), 728, 12, 64, 64},
+            {&id(btn_decoration), 488, 89, 304, 176},
+            {&id(lbl_title), 504, 108, 272, 45, r38},
+            {&id(lbl_artist), 504, 162, 272, 33, r28},
+            {&id(lbl_volume), 504, 214, 272, 27, m24},
+            {&id(btn_prev), 488, 290, 88, 88, m30},
+            {&id(btn_play_pause), 584, 278, 112, 112, m36},
+            {&id(btn_next), 704, 290, 88, 88, m30},
+            {&id(btn_vol_down), 488, 404, 72, 64, m20},
+            {&id(btn_to_playlists), 568, 404, 144, 64, m18},
+            {&id(btn_vol_up), 720, 404, 72, 64, m20},
+            // -- page_player_minimal --
+            {&id(progress_arc_m), 12, 12, 456, 456},
+            {&id(art_clip_m), 40, 40, 400, 400},
+            {&id(btn_prev_m), 492, 60, 80, 80, m30},
+            {&id(btn_play_pause_m), 588, 48, 104, 104, m30},
+            {&id(btn_next_m), 708, 60, 80, 80, m30},
+            {&id(lbl_title_m), 492, 200, 296, 45, r38},
+            {&id(lbl_artist_m), 492, 252, 296, 33, r28},
+            {&id(btn_vol_down_m), 492, 368, 72, 64, m20},
+            {&id(btn_more_m), 592, 368, 96, 64, m30},
+            {&id(btn_vol_up_m), 716, 368, 72, 64, m20},
+            // -- overlay_more, over the whole screen, and what is on it --
+            {&id(overlay_more), 0, 0, 800, 480},
+            {&id(lbl_more_heading), 300, 40, 200, 21, m18},
+            {&id(btn_shuffle_m), 264, 88, 120, 120},
+            {&id(btn_repeat_m), 416, 88, 120, 120},
+            {&id(btn_queue_m), 92, 244, 300, 72, m20},
+            {&id(btn_playlists_m), 408, 244, 300, 72, m20},
+            {&id(btn_close_more_m), 300, 380, 200, 64, m18},
+            // -- page_player_cover --
+            {&id(art_clip_c), 40, 40, 400, 400},
+            {&id(btn_to_queue_c), 488, 24, 64, 64, m20},
+            {&id(btn_shuffle_c), 568, 24, 64, 64},
+            {&id(btn_repeat_c), 648, 24, 64, 64},
+            {&id(btn_to_playlists_c), 728, 24, 64, 64, m20},
+            {&id(lbl_title_c), 492, 108, 296, 45, r38},
+            {&id(lbl_artist_c), 492, 156, 296, 33, r28},
+            {&id(lbl_elapsed_c), 484, 208, 72, 21, m18},
+            {&id(progress_bar_c), 560, 215, 160, 8},
+            {&id(lbl_total_c), 724, 208, 72, 21, m18},
+            {&id(btn_prev_c), 496, 258, 80, 80, m30},
+            {&id(btn_play_pause_c), 590, 248, 100, 100, m36},
+            {&id(btn_next_c), 704, 258, 80, 80, m30},
+            {&id(btn_vol_down_c), 484, 376, 64, 64, m18},
+            {&id(slider_volume_c), 564, 403, 152, 10},
+            {&id(btn_vol_up_c), 732, 376, 64, 64, m18},
+            // -- page_queue --
+            {&id(btn_back_queue), 8, 8, 128, 64, m20},
+            {&id(lbl_queue_heading), 176, 24, 448, 33, r28},
+            {&id(btn_play_queue_item), 632, 8, 160, 64, m28},
+            {&id(queue_container), 8, 80, 784, 392},
+            // -- page_playlists --
+            {&id(btn_back_playlists), 8, 8, 128, 64, m20},
+            {&id(lbl_playlists_heading), 176, 24, 448, 33, r28},
+            {&id(btn_play_playlist), 632, 8, 160, 64, m28},
+            {&roller, 8, 80, 784, 392},
+            // -- page_pairing --
+            {&id(lbl_pairing_heading), 40, 116, 720, 23, r20},
+            {&id(lbl_pairing_code), 40, 196, 720, 54, r46},
+            {&id(lbl_pairing_hint), 40, 300, 720, 46, r20},
+            // -- page_updating --
+            {&id(lbl_update_heading), 40, 96, 720, 23, r20},
+            {&id(lbl_update_title), 40, 176, 720, 54, r46},
+            {&id(lbl_update_hint), 40, 280, 720, 46, r20},
+            {&id(bar_update_progress), 224, 344, 352, 10},
+            {&id(lbl_update_percent), 40, 370, 720, 23, r20},
+          };
+
+          static constexpr Row portrait[] = {
+            // -- page_player --
+            {&id(album_art_img), 0, 0, 480, 480},
+            {&id(progress_arc), 20, 20, 440, 440},
+            {&id(btn_shuffle), 12, 636, 64, 64},
+            {&id(btn_to_queue), 94, 728, 140, 64, m18},
+            {&id(btn_repeat), 404, 636, 64, 64},
+            {&id(btn_decoration), 12, 488, 456, 120},
+            {&id(lbl_title), 36, 493, 408, 45, r38},
+            {&id(lbl_artist), 36, 538, 408, 33, r28},
+            {&id(lbl_volume), 36, 575, 408, 27, m24},
+            {&id(btn_prev), 88, 624, 88, 88, m30},
+            {&id(btn_play_pause), 188, 616, 104, 104, m36},
+            {&id(btn_next), 304, 624, 88, 88, m30},
+            {&id(btn_vol_down), 12, 728, 72, 64, m20},
+            {&id(btn_to_playlists), 246, 728, 140, 64, m18},
+            {&id(btn_vol_up), 396, 728, 72, 64, m20},
+            // -- page_player_minimal --
+            {&id(progress_arc_m), 12, 12, 456, 456},
+            {&id(art_clip_m), 40, 40, 400, 400},
+            {&id(btn_prev_m), 82, 498, 80, 80, m30},
+            {&id(btn_play_pause_m), 188, 486, 104, 104, m30},
+            {&id(btn_next_m), 318, 498, 80, 80, m30},
+            {&id(lbl_title_m), 20, 610, 440, 45, r38},
+            {&id(lbl_artist_m), 20, 659, 440, 33, r28},
+            {&id(btn_vol_down_m), 20, 718, 72, 64, m20},
+            {&id(btn_more_m), 192, 718, 96, 64, m30},
+            {&id(btn_vol_up_m), 388, 718, 72, 64, m20},
+            // -- overlay_more, over the whole screen, and what is on it --
+            {&id(overlay_more), 0, 0, 480, 800},
+            {&id(lbl_more_heading), 140, 120, 200, 21, m18},
+            {&id(btn_shuffle_m), 104, 184, 120, 120},
+            {&id(btn_repeat_m), 256, 184, 120, 120},
+            {&id(btn_queue_m), 90, 360, 300, 72, m20},
+            {&id(btn_playlists_m), 90, 452, 300, 72, m20},
+            {&id(btn_close_more_m), 140, 620, 200, 64, m18},
+            // -- page_player_cover --
+            {&id(art_clip_c), 40, 40, 400, 400},
+            {&id(btn_to_queue_c), 12, 490, 64, 64, m20},
+            {&id(btn_shuffle_c), 20, 624, 64, 64},
+            {&id(btn_repeat_c), 396, 624, 64, 64},
+            {&id(btn_to_playlists_c), 404, 490, 64, 64, m20},
+            {&id(lbl_title_c), 84, 482, 312, 45, r38},
+            {&id(lbl_artist_c), 84, 528, 312, 33, r28},
+            {&id(lbl_elapsed_c), 12, 574, 72, 21, m18},
+            {&id(progress_bar_c), 92, 581, 296, 8},
+            {&id(lbl_total_c), 396, 574, 72, 21, m18},
+            {&id(btn_prev_c), 98, 616, 80, 80, m30},
+            {&id(btn_play_pause_c), 190, 606, 100, 100, m36},
+            {&id(btn_next_c), 302, 616, 80, 80, m30},
+            {&id(btn_vol_down_c), 20, 722, 64, 64, m18},
+            {&id(slider_volume_c), 112, 749, 256, 10},
+            {&id(btn_vol_up_c), 396, 722, 64, 64, m18},
+            // -- page_queue --
+            {&id(btn_back_queue), 8, 8, 128, 64, m20},
+            {&id(lbl_queue_heading), 144, 24, 192, 33, r28},
+            {&id(btn_play_queue_item), 130, 728, 220, 64, m28},
+            {&id(queue_container), 8, 80, 464, 640},
+            // -- page_playlists --
+            {&id(btn_back_playlists), 8, 8, 128, 64, m20},
+            {&id(lbl_playlists_heading), 144, 24, 192, 33, r28},
+            {&id(btn_play_playlist), 130, 728, 220, 64, m28},
+            {&roller, 8, 80, 464, 640},
+            // -- page_pairing --
+            {&id(lbl_pairing_heading), 16, 276, 448, 23, r20},
+            {&id(lbl_pairing_code), 16, 356, 448, 54, r46},
+            {&id(lbl_pairing_hint), 16, 460, 448, 46, r20},
+            // -- page_updating --
+            {&id(lbl_update_heading), 16, 256, 448, 23, r20},
+            {&id(lbl_update_title), 16, 336, 448, 54, r46},
+            {&id(lbl_update_hint), 16, 440, 448, 46, r20},
+            {&id(bar_update_progress), 64, 504, 352, 10},
+            {&id(lbl_update_percent), 16, 530, 448, 23, r20},
+          };
+
+          // -- Does not compile when one table has a row more than the other. --
+          const auto &rows = id(layout_portrait) ? portrait : landscape;
+          for (const auto &row : rows) {
+            lv_obj_t *widget = *row.widget;
+            lv_obj_set_align(widget, LV_ALIGN_TOP_LEFT);
+            lv_obj_set_pos(widget, row.x, row.y);
+            lv_obj_set_size(widget, row.w, row.h);
+            if (row.font == none) continue;
+            // -- A label is its own text, in the middle of its box. A button's
+            // -- is its first child, which is centred already. --
+            bool label = lv_obj_check_type(widget, &lv_label_class);
+            lv_obj_t *text = label ? widget : lv_obj_get_child(widget, 0);
+            lv_obj_set_style_text_font(text, fonts[row.font], 0);
+            if (label) lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
+          }
+
+          // -- The slider can be touched past its ends as well as above and
+          // -- below. The two buttons beside it are touched first. --
+          lv_obj_move_foreground(id(btn_vol_down_c));
+          lv_obj_move_foreground(id(btn_vol_up_c));
+
+          // -- The dot runs along the middle of the ring's stroke. --
+          lv_obj_t *ring = id(progress_arc_m);
+          int32_t ring_width = lv_obj_get_style_width(ring, LV_PART_MAIN);
+          id(ring_radius) =
+              (ring_width - lv_obj_get_style_arc_width(ring, LV_PART_MAIN)) / 2.0f;
+          id(ring_center_x) =
+              lv_obj_get_style_x(ring, LV_PART_MAIN) + ring_width / 2 -
+              lv_display_get_horizontal_resolution(NULL) / 2;
+          id(ring_center_y) =
+              lv_obj_get_style_y(ring, LV_PART_MAIN) + ring_width / 2 -
+              lv_display_get_vertical_resolution(NULL) / 2;
+
+          // -- The queue on screen was built for the other width, and is not
+          // -- rebuilt until Home Assistant sends another. --
+          lv_obj_t *queue = id(queue_container);
+          id(queue_row_width) =
+              lv_obj_get_style_width(queue, LV_PART_MAIN) - 12;
+          for (uint32_t i = 0; i < lv_obj_get_child_count(queue); i++) {
+            lv_obj_t *track = lv_obj_get_child(queue, i);
+            lv_obj_set_width(track, id(queue_row_width));
+            for (uint32_t j = 0; j < lv_obj_get_child_count(track); j++) {
+              lv_obj_set_width(lv_obj_get_child(track, j),
+                               id(queue_row_width) - 20);
+            }
+          }
+
+          // -- Seven rows fit in portrait and four in landscape, so portrait has
+          // -- room for one more of the tracks before the playing one. --
+          id(queue_rows_above) = id(layout_portrait) ? 2 : 1;
+          // -- A list still gliding from a flick stops, or it would carry the
+          // -- playing track away again. --
+          lv_indev_reset(NULL, NULL);
+      - script.execute: ui_show_playing_track
+      - script.execute: ui_sync_progress

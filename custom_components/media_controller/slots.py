@@ -45,6 +45,7 @@ from .registry import (
 from .transformations import (
     ClientConfigPayload,
     EntityPayload,
+    player_is_playing,
     render_room_states,
 )
 
@@ -181,6 +182,13 @@ class ControllerEntities:
         """Tell every client that the controller entities changed."""
         for listener in list(self._listeners):
             listener()
+
+    @callback
+    def async_set_player_entity(self, entity_id: str) -> None:
+        """Record the player the source is bound to now."""
+        if self.player_entity != entity_id:
+            self.player_entity = entity_id
+            self._async_notify()
 
     @callback
     def async_set_queue_entity_id(self, entity_id: str) -> None:
@@ -325,6 +333,19 @@ class ClientConfiguration:
         """Return every entity whose capabilities this client depends on."""
         return {entry.target_entity_id for entry in self.entries}
 
+    @property
+    def watched_player(self) -> str:
+        """Return the player whose playback this payload carries, or ""."""
+        return self.controller.player_entity if self.panel is not None else ""
+
+    def player_playing(self) -> bool | None:
+        """Return whether the player is playing, or None for a source."""
+        if self.panel is None:
+            return None
+        player = self.controller.player_entity
+        state = self.hass.states.get(player) if player else None
+        return player_is_playing(None if state is None else state.state)
+
     def _entry_name(self, entry: RegistryEntry) -> str:
         """Return the tile name, falling back to the entity's own name."""
         if entry.name:
@@ -378,6 +399,7 @@ class ClientConfiguration:
             # is not handed twelve values it has nothing to apply.
             theme=panel.get("theme") if self.profile.has_theme else None,
             room_states=self.room_states() if registry else None,
+            player_playing=self.player_playing(),
             # Every entry is told which protocol this integration speaks,
             # panel or not. An entry nothing reads ignores it.
             contract_version=CONTRACT_VERSION,

@@ -13,6 +13,12 @@ questions have to be answered before a single byte moves:
   which *is* authenticated, hands out a single-use nonce and the binary route
   accepts nothing else.
 
+**An image is a board and a version, never a version alone.** Two boards are
+released together under one number, and an image for the wrong one installs,
+starts, reaches Home Assistant, confirms itself, and leaves a black screen
+that only a USB cable can fix. So every rule here takes the board as an
+argument of its own, and none of them has a default for it.
+
 Both are rules rather than plumbing, so they live here, with no Home
 Assistant imports, and are tested without a runtime. The endpoints that use
 them are in `panel_firmware.py`, exactly as `pairing.py` stands behind
@@ -40,6 +46,12 @@ _LOGGER = logging.getLogger(__name__)
 # one the web installer flashes from, so "what a panel can be updated to" and
 # "what a panel would be installed with over USB" cannot drift apart.
 INDEX_FILENAME = "versions.json"
+
+# The board the top level of that file describes. Integrations released before
+# there was a second one read `builds` and offer it to every ESP32 panel they
+# have, so nothing else may ever be published there; every other board has a
+# section of its own under `boards`, which they ignore.
+TOP_LEVEL_BOARD = "esp32-s3-4848s040"
 
 # An installation with no route to the internet reads nothing here and is
 # offered nothing, which is the honest answer: Home Assistant downloads the
@@ -160,8 +172,12 @@ class FirmwareRelease:
     `path` is relative to the installer site and is never joined with
     anything a request supplied: it comes out of the index and is used to
     fetch the binary, and only Home Assistant ever resolves it.
+
+    `board` is where in the index the build was found rather than anything the
+    entry says about itself, so an entry cannot claim another board.
     """
 
+    board: str
     version: str
     contract_version: int
     path: str
@@ -174,7 +190,8 @@ class FirmwareRelease:
     def is_usable(self) -> bool:
         """Return whether every field needed to install this build is sound."""
         return bool(
-            read_version(self.version) is not None
+            self.board
+            and read_version(self.version) is not None
             and self.contract_version > 0
             and self.path
             and self.sha256
@@ -183,8 +200,8 @@ class FirmwareRelease:
         )
 
 
-def _read_release(entry: Any) -> FirmwareRelease | None:
-    """Read one entry of the release index, or None when it is not one.
+def _read_release(entry: Any, board: str) -> FirmwareRelease | None:
+    """Read one entry of a board's builds, or None when it is not one.
 
     An entry without an `ota` block is not an error: every index written
     before over-the-air updates existed looks exactly like that, and it still
@@ -205,6 +222,7 @@ def _read_release(entry: Any) -> FirmwareRelease | None:
         return None
 
     release = FirmwareRelease(
+        board=board,
         version=_text(entry.get("version"), 32),
         contract_version=contract,
         path=_text(ota.get("path"), 255),
@@ -216,24 +234,40 @@ def _read_release(entry: Any) -> FirmwareRelease | None:
     return release if release.is_usable else None
 
 
-def read_index(document: Any) -> tuple[FirmwareRelease, ...]:
-    """Return every installable build in a release index.
+def _board_section(document: Any, board: str) -> Any:
+    """Return the part of a release index that describes one board.
+
+    The top level for the board it belongs to, and that board's own section
+    for any other. A board with no section gets None, which reads as no
+    builds: falling back to the top level would offer it the wrong image.
+    """
+    if not isinstance(document, dict):
+        return None
+    if board == TOP_LEVEL_BOARD:
+        return document
+    boards = document.get("boards")
+    return boards.get(board) if isinstance(boards, dict) else None
+
+
+def read_index(document: Any, board: str) -> tuple[FirmwareRelease, ...]:
+    """Return every installable build one board has in a release index.
 
     The document is a file downloaded from a public page, so nothing about it
     is assumed. Anything unreadable is dropped rather than raised over: a
     single malformed entry must not hide the builds beside it, and a
     completely malformed file must mean "no update", not a broken entity.
     """
-    if not isinstance(document, dict):
+    section = _board_section(document, board)
+    if not isinstance(section, dict):
         return ()
-    builds = document.get("builds")
+    builds = section.get("builds")
     if not isinstance(builds, list):
         return ()
 
     releases: list[FirmwareRelease] = []
     seen: set[str] = set()
     for entry in builds:
-        release = _read_release(entry)
+        release = _read_release(entry, board)
         if release is None or release.version in seen:
             continue
         seen.add(release.version)
@@ -241,6 +275,25 @@ def read_index(document: Any) -> tuple[FirmwareRelease, ...]:
     # Newest first, so a caller reads the answer off the front.
     releases.sort(key=lambda item: read_version(item.version) or (), reverse=True)
     return tuple(releases)
+
+
+def board_matches(profile_board: str, reported_board: str) -> bool:
+    """Return whether a panel is on the board it was added as.
+
+    What a panel says it runs on is compared with the board of its profile
+    and never replaces it: this decides whether to give it an image, not
+    which one.
+
+    A panel that names no board is a match for the 480x480 one, because the
+    firmware from before there was a second says nothing. It is a match for
+    no other: none was ever published for one that did not say so, so what
+    was added as another board and is silent is an older 480x480 panel. A
+    profile with no board is a client that runs no published firmware, and
+    any name at all contradicts it.
+    """
+    if not reported_board:
+        return profile_board in ("", TOP_LEVEL_BOARD)
+    return reported_board == profile_board
 
 
 def can_update_over_the_air(panel_contract: int) -> bool:
@@ -262,7 +315,8 @@ def select_release(
 ) -> FirmwareRelease | None:
     """Return the newest build this panel should be offered, or None.
 
-    Three conditions, and all of them have to hold:
+    `releases` are those of the panel's own board; see `read_index`. Three
+    conditions, and all of them have to hold:
 
     * the panel **has an update client at all**. A build from before one
       existed is not offered anything here, because nothing here could reach
@@ -336,6 +390,7 @@ class FirmwareNonce:
     """One permission to download one build, once."""
 
     panel_id: str
+    board: str
     version: str
     expires_at: float
 
@@ -349,7 +404,7 @@ class NonceStore:
     of paired panels rather than by how often anything is asked for.
 
     A nonce is not a credential and deliberately carries no authority of its
-    own: it names one panel and one version, it is spent the first time it is
+    own: it names one panel and one build, it is spent the first time it is
     presented, and it dies on its own a few minutes later. It exists only
     because ESPHome's HTTP OTA client cannot send an `Authorization` header —
     see `panel_firmware.py`.
@@ -364,6 +419,7 @@ class NonceStore:
     def issue(
         self,
         panel_id: str,
+        board: str,
         version: str,
         *,
         now: float | None = None,
@@ -377,6 +433,7 @@ class NonceStore:
         token = secrets.token_hex(NONCE_BYTES)
         self.nonces[token] = FirmwareNonce(
             panel_id=panel_id,
+            board=board,
             version=version,
             expires_at=current + NONCE_TTL_SECONDS,
         )

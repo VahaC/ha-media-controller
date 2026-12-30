@@ -1,8 +1,12 @@
 # Media Controller — interface package
 #
-# Everything the panel draws: the display, the touchscreen, the three LVGL
-# screen styles, the theme, and the scripts that move widgets around. It
-# contains no Home Assistant entity ID and performs no Home Assistant call.
+# Everything the panel draws: the three LVGL screen styles, the theme, and the
+# scripts that move widgets around. It contains no Home Assistant entity ID and
+# performs no Home Assistant call.
+#
+# The hardware it draws on is not here. Buses, backlight, display and
+# touchscreen are in boards/<board>.yaml, one file per board, included below by
+# the `board` substitution.
 #
 # One file includes it:
 #
@@ -37,6 +41,12 @@
 #                                 data is asked for at the moment it opens.
 #                                 See "Request only what the active page
 #                                 draws" in docs/CONTRACT.md.
+#   Orientation this file calls.  room_orientation_changed — called after
+#                                 layout_portrait and every widget here are
+#                                 right for the new rotation, so that the
+#                                 transport half can redraw the room grid it
+#                                 owns. At boot too, and also when the
+#                                 rotation changed but the orientation did not.
 #   Scripts this file offers.     ui_apply_skin(skin) — the layout named in
 #                                 the config sensor, in contract spelling
 #                                 ui_apply_rotation(angle) — clockwise degrees
@@ -52,6 +62,12 @@
 #                                 index here at boot; navigation then goes
 #                                 there instead. See show_room_page.
 #
+#                                 layout_portrait — whether the screen is
+#                                 taller than it is wide in the rotation now in
+#                                 force. Written by apply_screen_rotation and
+#                                 read by everyone else. Always false on a
+#                                 square screen.
+#
 #                                 theme_color_* (8) and theme_opacity_* (4) —
 #                                 the theme, as 0xRRGGBB and 0-255. They are
 #                                 restoring globals rather than ESPHome
@@ -64,9 +80,15 @@
 #                                 reboot with Home Assistant down.
 #
 #                                 screen_off_seconds — how long the backlight
-#                                 stays on with nothing playing and nobody
-#                                 touching. 0 is never. Restoring, and owned
-#                                 by Home Assistant for the same reason.
+#                                 stays on with nobody touching. 0 is never.
+#                                 Restoring, and owned by Home Assistant for
+#                                 the same reason.
+#
+#                                 screen_off_while_playing — whether that
+#                                 timeout runs while music plays. False, the
+#                                 default, counts it from the last touch or
+#                                 the last moment of music, whichever is
+#                                 later. Restoring, and owned the same way.
 #
 #                                 screen_keep_awake — set while what is on
 #                                 screen has to stay readable with nobody
@@ -81,19 +103,50 @@
 #                                 volume_level, media_position, media_duration,
 #                                 entity_picture, shuffle_state, repeat_state,
 #                                 light1_state, light2_state,
-#                                 fan_switch_state, ac_switch_state
+#                                 fan_switch_state, ac_switch_state,
+#                                 player_playing — whether music is playing,
+#                                 and up to date on every page. player_state
+#                                 is what the player pages draw and may go
+#                                 stale on the others; the screen timeout runs
+#                                 on all of them, so it reads this one.
+#   What the board file supplies. tft_display, tft_touch, backlight and
+#                                 ui_apply_layout — a script that places every
+#                                 widget for layout_portrait. It does nothing
+#                                 on a board whose geometry is the YAML below.
+#                                 Any other board places the widgets of every
+#                                 page, and writes the globals a script here
+#                                 would otherwise know only for 480x480:
+#
+#                                 ring_radius, ring_center_x, ring_center_y —
+#                                 the circle the Minimal Ring dot runs on, the
+#                                 centre as an offset from the middle of the
+#                                 screen
+#
+#                                 queue_row_width, queue_row_pad — the rows
+#                                 rebuild_queue makes, which exist only once
+#                                 there is a queue
+#
+#                                 queue_rows_above — how many of those rows
+#                                 ui_show_playing_track leaves above the
+#                                 playing track. A board that resizes the rows
+#                                 runs that script as well
 #
 # Renaming any of those is a change to both firmwares. Adding a widget that
 # talks to Home Assistant directly is what this split exists to prevent: give
 # it a cmd_ script instead.
 #
-# One substitution is expected from whichever file includes this one:
-# asset_base_url. This package names no Home Assistant address, and there is
-# nothing left in it that would need one — the two online_image sources carry
-# an unroutable placeholder and are pointed at the real picture at runtime.
+# Two substitutions are expected from whichever file includes this one:
+# asset_base_url and board. This package names no Home Assistant address, and
+# there is nothing left in it that would need one — the two online_image
+# sources carry an unroutable placeholder and are pointed at the real picture
+# at runtime.
 #
 # This file is reached by a relative !include from a file devices fetch by raw
-# URL, so its path is frozen. See docs/MERGE.md.
+# URL, so its path is frozen, and so are the paths under boards/. See
+# docs/MERGE.md.
+
+packages:
+  board: !include boards/${board}.yaml
 
 esphome:
   on_boot:
@@ -123,13 +176,14 @@ esp32:
     type: esp-idf
     # -- The data cache is what the display's bounce-buffer refill reads
     # -- through. Every ten lines an interrupt copies 9600 bytes of frame
-    # -- buffer out of PSRAM, and the ESP-IDF driver preloads the next chunk
-    # -- into the cache after each copy. The defaults are 32 kB with 32-byte
-    # -- lines. A 64-byte line halves the number of PSRAM bursts a cold copy
-    # -- costs, and 64 kB is room for the preloaded chunk to survive a
-    # -- repaint streaming through the same cache -- which is exactly when
-    # -- the refill misses its deadline and the picture twitches. See
-    # -- pclk_frequency in the display block for the other half of this.
+    # -- buffer out of PSRAM (16000 on the 800-pixel board), and the ESP-IDF
+    # -- driver preloads the next chunk into the cache after each copy. The
+    # -- defaults are 32 kB with 32-byte lines. A 64-byte line halves the
+    # -- number of PSRAM bursts a cold copy costs, and 64 kB is room for the
+    # -- preloaded chunk to survive a repaint streaming through the same
+    # -- cache -- which is exactly when the refill misses its deadline and the
+    # -- picture twitches. See pclk_frequency in the 480x480 board's file for
+    # -- the other half of this.
     # --
     # -- The price is 32 kB of internal SRAM, taken from the heap the
     # -- interface runs in; read the heap diagnostics after touching this.
@@ -154,9 +208,9 @@ logger:
 # update_platform_() opens with an unconditional
 # heap_caps_get_largest_free_block(), which walks every block of every internal
 # heap inside a critical section — interrupts off for as long as the walk
-# takes. The RGB panel above cannot survive that: its bounce buffer holds
-# 480x10 px, which at the 12 MHz pixel clock set above drains in about 430 us,
-# so a longer walk starves the refill. The panel recovers on its own — the
+# takes. An RGB panel cannot survive that: its bounce buffer holds ten lines,
+# which drain in about 650 us at the pixel clocks the board files set, so a
+# longer walk starves the refill. The panel recovers on its own — the
 # driver counts the bounce-buffer EOFs it should have seen in a frame and
 # restarts the DMA channel when they are short — but that restart is a shifted
 # frame.
@@ -176,176 +230,6 @@ logger:
 debug:
   id: dbg
   update_interval: 5min
-
-spi:
-  clk_pin: GPIO48
-  mosi_pin: GPIO47
-  interface: hardware
-  id: spihwd
-
-i2c:
-  id: touchscreen_bus
-  sda: GPIO19
-  scl:
-    number: 45
-    ignore_strapping_warning: true
-
-# -------------------- BACKLIGHT --------------------
-output:
-  - platform: ledc
-    pin: GPIO38
-    id: backlight_output
-    frequency: 1000Hz
-
-# Internal since contract version 9. It used to carry a name, which made it
-# a light in Home Assistant through the ESPHome integration — a second owner
-# of the same backlight that `switch.<panel>_screen` and
-# `number.<panel>_screen_brightness` already own over this contract. With the
-# native API gone there is nobody to publish it to, and one owner left.
-light:
-  - platform: monochromatic
-    output: backlight_output
-    id: backlight
-    internal: true
-    restore_mode: ALWAYS_ON
-
-# -------------------- DISPLAY (ST7701S RGB) --------------------
-display:
-  - platform: st7701s
-    id: tft_display
-    spi_id: spihwd
-    dimensions:
-      width: 480
-      height: 480
-    spi_mode: MODE3
-    data_rate: 2MHz
-    color_order: RGB
-    invert_colors: false
-    cs_pin: 39
-    de_pin: 18
-    hsync_pin: 16
-    vsync_pin: 17
-    pclk_pin: 21
-    # -- The pixel clock does three jobs at once. It sets how fast the bounce
-    # -- buffer drains. It sets how much of the PSRAM bus the display itself
-    # -- is using: 480x480 at two bytes is 460 kB a frame, about 21 MB/s at
-    # -- 12 MHz and 14 at 8, all of it read by the processor in an interrupt.
-    # -- And it sets the length of the vertical back porch in real time --
-    # -- ten lines, 430 us at 12 MHz and 650 at 8 -- which is the entire
-    # -- window the VSYNC interrupt has to land in if a restart of the DMA
-    # -- channel is to be invisible.
-    # --
-    # -- It is paid for in refresh rate: nominally about 45 Hz at 12 MHz and
-    # -- 30 at 8. Nominally, because the peripheral divides a 160 MHz PLL and
-    # -- takes what that lands on; at 8 MHz the division was exact and the
-    # -- panel measured 30.4 Hz against 30.4 calculated.
-    # --
-    # -- Eight, and back from twelve on a symptom rather than on a counter.
-    # -- At 8 the panel ran for hours at zero desyncs with 160 us of frame
-    # -- jitter against a 647 us back porch, so it was raised to 12 for the
-    # -- refresh rate. Twelve also read zero -- for as long as nobody touched
-    # -- the glass -- and twitched on every button press. Those are the same
-    # -- margin measured in two states. Between repaints the refill copies
-    # -- its 9600 bytes out of the cache, because the driver preloads the
-    # -- next chunk after each one, and that takes tens of microseconds
-    # -- against a 432 us deadline. A repaint is different: the LVGL draw
-    # -- buffer is in PSRAM too, so rendering and the flush behind it stream
-    # -- through the data cache and evict the preload, and the refill goes
-    # -- back to reading PSRAM cold -- on the order of 300 us -- while also
-    # -- writing back the dirty lines the repaint left. That is over 432 and
-    # -- it is not over 648, which is what eight buys. A wider bounce buffer
-    # -- does not help with this, and it was tried: the deadline and the copy
-    # -- grow together, and the shortfall is proportional to both.
-    # --
-    # -- The cache options in the esp32 block are the other half of the same
-    # -- fix: a longer cache line makes the cold copy faster, and a larger
-    # -- cache makes the preload likelier to survive a repaint. Twelve is
-    # -- worth trying again once `Display desyncs` has read zero through a
-    # -- session of button presses with them in place. --
-    pclk_frequency: 8MHz
-    # -- Ten is the stock value and it is back deliberately. Forty was tried,
-    # -- on the theory that a wider refill deadline would cover whichever
-    # -- stall was to blame without having to identify it. It changed nothing
-    # -- that could be seen, and it cost about 75 kB of internal RAM for the
-    # -- two buffers: free heap fell from 172 to 114 kB, the minimum from 134
-    # -- to 52, the largest free block from 82 to 34, and fragmentation went
-    # -- from 47% to 70%.
-    # --
-    # -- It changed nothing because the two halves of the trade cancel. The
-    # -- refill is a memcpy out of PSRAM inside the DMA end-of-frame
-    # -- interrupt, and the buffer size is its length: forty lines is 38 kB,
-    # -- about a millisecond, against a 430 us back porch. The VSYNC interrupt
-    # -- cannot run while that memcpy does -- same priority level -- so a
-    # -- buffer that is four times wider is also four times likelier to be
-    # -- holding the processor when the back porch runs out. Same bytes per
-    # -- frame either way, and only the shape of the risk moves.
-    # --
-    # -- The option stays because the fork exists and the number is a lever.
-    # -- It must divide the display height; the component refuses to compile
-    # -- otherwise. See components/st7701s/. --
-    bounce_buffer_lines: 10
-    # -- Upstream asks the RGB driver to restart its DMA channel on every
-    # -- iteration of the main loop, which the driver honours at the next
-    # -- VSYNC. ESP-IDF's own comment on the routine that honours it says what
-    # -- that costs: "this fix can lead to single-frame desyncs itself, as in:
-    # -- if this interrupt is late enough, the display will shift as the LCD
-    # -- controller already read out the first data bytes, and resetting DMA
-    # -- will re-send those." So the picture jumping on any repaint is not the
-    # -- repaint being slow. It is a restart nobody needed, asked for thirty
-    # -- times a second, landing late because a repaint had the PSRAM bus and
-    # -- the refill interrupt was still running when the back porch ended.
-    # --
-    # -- Nothing is given up by not asking. The driver in ESP-IDF 5.5 counts
-    # -- the end-of-frame interrupts it received in a frame against the number
-    # -- it expected and restarts by itself when they are short, which is the
-    # -- underrun the unconditional request was written for before that check
-    # -- existed. Turn this back on to reproduce the old behaviour. --
-    force_restart: false
-    pclk_inverted: false
-    hsync_pulse_width: 8
-    hsync_front_porch: 10
-    hsync_back_porch: 20
-    vsync_pulse_width: 8
-    vsync_front_porch: 10
-    vsync_back_porch: 10
-    auto_clear_enabled: false
-    update_interval: never
-    init_sequence:
-      - 1
-      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x10]
-      - [0xCD, 0x00]
-    data_pins:
-      red: [11, 12, 13, 14, 0]
-      green: [8, 20, 3, 46, 9, 10]
-      blue: [4, 5, 6, 7, 15]
-
-# -------------------- TOUCHSCREEN --------------------
-touchscreen:
-  - platform: gt911
-    id: tft_touch
-    display: tft_display
-    on_touch:
-      - lambda: |-
-          // -- Any touch counts as activity: reset the sleep timer --
-          id(screen_last_active_ms) = millis();
-      - if:
-          condition:
-            lambda: return !id(backlight).remote_values.is_on();
-          then:
-            # -- Wake-up touch is consumed: turn on only the backlight.
-            # -- Keep LVGL paused until the finger/gesture is fully released,
-            # -- so this same interaction cannot click, long-press or swipe anything.
-            - light.turn_on: backlight
-    on_release:
-      - lambda: |-
-          // -- Start the inactivity timeout from the end of the wake gesture --
-          id(screen_last_active_ms) = millis();
-      - if:
-          condition:
-            lvgl.is_paused:
-          then:
-            # -- Resume only after release; the wake gesture is already finished. --
-            - lvgl.resume:
 
 # -------------------- ICON IMAGES --------------------
 image:
@@ -487,7 +371,7 @@ select:
       then:
         - script.execute: apply_screen_rotation
 
-  # Internal since contract version 9, like the backlight above and for the
+  # Internal since contract version 9, like the backlight and for the
   # same reason: `select.<panel>_player_skin` owns the value over this
   # contract, and this is where the device keeps what it applied.
   - platform: template
@@ -546,6 +430,9 @@ interval:
                 if (pos != cur) {
                   id(media_position).publish_state(pos);
                 }
+      # -- Kept whether or not the timeout wants it right now, so that it is
+      # -- already right when the setting is changed. --
+      - lambda: if (id(player_playing)) id(screen_last_playing_ms) = millis();
       - if:
           condition:
             lambda: |-
@@ -555,10 +442,17 @@ interval:
               // -- 0 is never, which is what the contract says and what a
               // -- hallway panel on mains power is usually set to. --
               if (id(screen_off_seconds) == 0) return false;
-              bool is_playing = id(player_state).state == "playing";
               uint32_t timeout_ms = id(screen_off_seconds) * 1000;
-              uint32_t elapsed = millis() - id(screen_last_active_ms);
-              return !is_playing && elapsed >= timeout_ms && id(backlight).remote_values.is_on();
+              uint32_t now = millis();
+              uint32_t elapsed = now - id(screen_last_active_ms);
+              // -- Unless the setting says otherwise, music counts as
+              // -- somebody being there. Counted from its last moment rather
+              // -- than only while it lasts: a player can report `idle`
+              // -- between two tracks, and that must not put the screen out. --
+              if (!id(screen_off_while_playing)) {
+                elapsed = std::min(elapsed, now - id(screen_last_playing_ms));
+              }
+              return elapsed >= timeout_ms && id(backlight).remote_values.is_on();
           then:
             # -- Pause LVGL input processing so buttons/swipes can't react while the screen is off --
             - lvgl.pause:
@@ -588,6 +482,14 @@ script:
                 lambda: return !id(tft_touch).get_touch().has_value();
             - lvgl.display.set_rotation:
                 rotation: !lambda return atoi(id(screen_rotation).current_option().c_str());
+            # -- Read back from LVGL rather than worked out from the angle, so
+            # -- that it holds for a panel of any shape. --
+            - lambda: |-
+                id(layout_portrait) =
+                    lv_display_get_horizontal_resolution(NULL) <
+                    lv_display_get_vertical_resolution(NULL);
+            - script.execute: ui_apply_layout
+            - script.execute: room_orientation_changed
 
   # ════════════════════════════════════════════════════════════
   # HOME LAYOUT SELECTION
@@ -895,7 +797,7 @@ script:
           // -- -- which repaints a different widget on a different page --
           // -- brought it straight back. So this script is not the cause and
           // -- neither is the arc: any repaint at all was enough, and what
-          // -- the repaint was competing with is in the display block above.
+          // -- the repaint was competing with is in the board file.
           if (!id(ui_ready)) return;
           float dur = id(media_duration).state;
           int progress = 0;
@@ -923,18 +825,16 @@ script:
             lv_label_set_text(id(lbl_total_c), "--:--");
           }
 
-          // -- Ring geometry of the Minimal Ring layout, kept in sync with the
-          // -- arc widget below: 300 px across, 4 px stroke, centred at y=-78. --
-          const float MIN_RING_RADIUS = 148.0f;
-          const int   MIN_RING_CENTER_Y = -78;
+          // -- The circle itself is in the ring_ globals, because it is not
+          // -- the same one on every board. --
           const float MIN_ARC_START_DEG = 135.0f;
           const float MIN_ARC_SWEEP_DEG = 270.0f;
 
           float deg = MIN_ARC_START_DEG + MIN_ARC_SWEEP_DEG * (progress / 100.0f);
           float rad = deg * (float)M_PI / 180.0f;
           lv_obj_align(id(progress_dot_m), LV_ALIGN_CENTER,
-                       (int)(MIN_RING_RADIUS * cosf(rad)),
-                       MIN_RING_CENTER_Y + (int)(MIN_RING_RADIUS * sinf(rad)));
+                       id(ring_center_x) + (int)(id(ring_radius) * cosf(rad)),
+                       id(ring_center_y) + (int)(id(ring_radius) * sinf(rad)));
 
   - id: ui_sync_shuffle
     then:
@@ -1026,7 +926,7 @@ script:
             - if:
                 condition:
                   lambda: |-
-                    // -- Minimal Ring and Cover Card share the 244 px source. --
+                    // -- Minimal Ring and Cover Card share album_art_small. --
                     auto style = id(screen_style).current_option();
                     return style == "Minimal Ring" || style == "Cover Card";
                 then:
@@ -1474,9 +1374,9 @@ script:
 
           for (int i = qw_start; i < qw_end; i++) {
             lv_obj_t* btn = lv_btn_create(cont);
-            lv_obj_set_width(btn, 428);
+            lv_obj_set_width(btn, id(queue_row_width));
             lv_obj_set_height(btn, LV_SIZE_CONTENT);
-            lv_obj_set_style_pad_ver(btn, 6, 0);
+            lv_obj_set_style_pad_ver(btn, id(queue_row_pad), 0);
             lv_obj_set_style_pad_hor(btn, 8, 0);
             lv_obj_set_style_radius(btn, 6, 0);
             lv_obj_set_style_border_width(btn, 0, 0);
@@ -1509,7 +1409,7 @@ script:
             lv_obj_t* lbl_t = lv_label_create(btn);
             lv_label_set_text(lbl_t, id(queue_title_list)[i].c_str());
             lv_label_set_long_mode(lbl_t, LV_LABEL_LONG_DOT);
-            lv_obj_set_width(lbl_t, 408);
+            lv_obj_set_width(lbl_t, id(queue_row_width) - 20);
             lv_obj_set_style_text_font(lbl_t, id(roboto_16), 0);
 
             if ((int)i < id(queue_current_idx)) {
@@ -1524,7 +1424,7 @@ script:
             lv_obj_t* lbl_a = lv_label_create(btn);
             lv_label_set_text(lbl_a, id(queue_artist_list)[i].c_str());
             lv_label_set_long_mode(lbl_a, LV_LABEL_LONG_DOT);
-            lv_obj_set_width(lbl_a, 408);
+            lv_obj_set_width(lbl_a, id(queue_row_width) - 20);
             lv_obj_set_style_text_font(lbl_a, id(roboto_16), 0);
 
             if ((int)i < id(queue_current_idx)) {
@@ -1576,6 +1476,13 @@ script:
             }, LV_EVENT_CLICKED, NULL);
           }
 
+      - script.execute: ui_show_playing_track
+
+  # -- Bring the playing track into sight, once the list has been rebuilt or its
+  # -- rows have changed size. --
+  - id: ui_show_playing_track
+    mode: restart
+    then:
       # -- Scroll after a short delay, once LVGL has settled the layout of the
       #    freshly created widgets: forcing a scroll (which forces a layout
       #    recalculation) immediately after creating ~50 objects crashed the device --
@@ -1584,7 +1491,18 @@ script:
           lv_obj_t* cont = (lv_obj_t*)id(queue_container);
           int cur_child = id(queue_current_idx) - id(queue_window_start);
           lv_obj_t* cur_btn = (cur_child >= 0) ? lv_obj_get_child(cont, cur_child) : NULL;
-          if (cur_btn) lv_obj_scroll_to_view(cur_btn, LV_ANIM_OFF);
+          if (!cur_btn) return;
+          // -- A list that is moving under a finger, or gliding after one, goes
+          //    no further than it has to. --
+          if (lv_obj_is_scrolling(cont)) {
+            lv_obj_scroll_to_view(cur_btn, LV_ANIM_OFF);
+            return;
+          }
+          // -- LVGL stops at the end of the list by itself. --
+          int top_child = std::max(0, cur_child - id(queue_rows_above));
+          lv_obj_update_layout(cont);
+          lv_obj_scroll_to_y(cont, lv_obj_get_y(lv_obj_get_child(cont, top_child)),
+                             LV_ANIM_OFF);
 
   # -- A slot with no label is not configured, and an unconfigured slot has
   # -- no tile. --
@@ -1773,9 +1691,9 @@ globals:
     restore_value: true
     initial_value: '153'
 
-  # -- How long the backlight stays on with nothing playing and nobody
-  # -- touching the screen. 0 is never, which is what the contract says and
-  # -- what a hallway panel on mains power is usually set to.
+  # -- How long the backlight stays on with nobody touching the screen. 0 is
+  # -- never, which is what the contract says and what a hallway panel on mains
+  # -- power is usually set to.
   # --
   # -- Home Assistant owns it, in settings.screen_off_seconds. Until contract
   # -- version 9 this device owned a "Screen Timeout" ESPHome number instead
@@ -1787,6 +1705,15 @@ globals:
     type: uint32_t
     restore_value: true
     initial_value: '15'
+
+  # -- Whether that timeout also runs while music plays. Owned by Home
+  # -- Assistant too, in settings.screen_off_while_playing, which is absent
+  # -- until somebody chooses. False is what this firmware did before there was
+  # -- a choice. --
+  - id: screen_off_while_playing
+    type: bool
+    restore_value: true
+    initial_value: 'false'
 
   # Captureless function pointer: the same parser formerly provided by the
   # local playlist_parser.h, which ESPHome Git packages cannot resolve.
@@ -1978,6 +1905,13 @@ globals:
     restore_value: no
     initial_value: '0'
 
+  # -- The last second in which music was playing. Apart from the one above,
+  # -- because the setting decides whether it counts and may change mid-song. --
+  - id: screen_last_playing_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
   # -- Holds the backlight on regardless of the timeout. See the header. --
   - id: screen_keep_awake
     type: bool
@@ -1991,6 +1925,51 @@ globals:
     type: bool
     restore_value: no
     initial_value: 'false'
+
+  # -- Whether the screen is taller than wide in its current rotation. Not
+  # -- restored: the rotation is, and apply_screen_rotation derives this from
+  # -- it at boot. See the header. --
+  - id: layout_portrait
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  # -- The circle the Minimal Ring dot runs on: the middle of the stroke of
+  # -- progress_arc_m, 300 px across and 4 px wide, centred 78 px above the
+  # -- middle of the screen. A board that moves the arc writes these too. --
+  - id: ring_radius
+    type: float
+    restore_value: no
+    initial_value: '148'
+
+  - id: ring_center_x
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+  - id: ring_center_y
+    type: int
+    restore_value: no
+    initial_value: '-78'
+
+  # -- A queue row, which rebuild_queue makes at runtime: its width, and what
+  # -- it leaves above and below its two lines of text. --
+  - id: queue_row_width
+    type: int
+    restore_value: no
+    initial_value: '428'
+
+  - id: queue_row_pad
+    type: int
+    restore_value: no
+    initial_value: '6'
+
+  # -- How many rows stay in sight above the playing track. The rest of the
+  # -- list is for what comes next. --
+  - id: queue_rows_above
+    type: int
+    restore_value: no
+    initial_value: '1'
 
   - id: current_page
     type: std::string
@@ -2751,6 +2730,7 @@ lvgl:
             y: -12
             widgets:
               - label:
+                  id: lbl_more_m
                   text: "..."
                   text_font: montserrat_24
                   align: CENTER
@@ -2782,6 +2762,7 @@ lvgl:
               - lvgl.widget.hide: overlay_more
             widgets:
               - label:
+                  id: lbl_more_heading
                   text: "MORE"
                   text_font: montserrat_14
                   text_color: 0x77779a
@@ -2992,8 +2973,8 @@ lvgl:
             on_click:
               - lvgl.page.show: page_playlists
 
-        # -- Cover card. Same 244 px source as the Minimal Ring disc, clipped to
-        # -- a rounded square instead of a circle. No transform, see the
+        # -- Cover card. Same source as the Minimal Ring disc, clipped to a
+        # -- rounded square instead of a circle. No transform, see the
         # -- album_art_small comment. --
         - obj:
             id: art_clip_c
@@ -3316,6 +3297,7 @@ lvgl:
         - script.execute: refresh_playlists
       widgets:
         - label:
+            id: lbl_playlists_heading
             text: "Playlists"
             text_color: 0xffffff
             text_font: roboto_22
@@ -3398,6 +3380,7 @@ lvgl:
         - script.execute: refresh_queue
       widgets:
         - label:
+            id: lbl_queue_heading
             text: "Queue"
             text_color: 0xffffff
             text_font: roboto_22

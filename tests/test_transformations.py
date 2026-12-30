@@ -515,6 +515,32 @@ class RegistryPayloadTests(unittest.TestCase):
         ).as_attributes()
         self.assertNotIn("skin_select", attributes)
 
+    def test_a_panel_is_told_whether_its_player_is_playing(self) -> None:
+        for playing in (True, False):
+            with self.subTest(playing=playing):
+                attributes = self._panel(player_playing=playing).as_attributes()
+                self.assertIs(attributes["player_playing"], playing)
+
+    def test_a_source_is_not_told_about_its_own_player(self) -> None:
+        self.assertNotIn(
+            "player_playing",
+            self._controller(player_playing=True).as_attributes(),
+        )
+
+    def test_playback_stays_outside_the_revision(self) -> None:
+        """A tablet restarts when the revision moves, and a pause must not."""
+        revisions = {
+            self._panel(player_playing=playing).as_attributes()["revision"]
+            for playing in (None, True, False)
+        }
+        self.assertEqual(len(revisions), 1)
+
+    def test_only_playing_counts_as_playing(self) -> None:
+        self.assertTrue(transformations.player_is_playing("playing"))
+        for state in ("paused", "idle", "off", "unavailable", "unknown", None):
+            with self.subTest(state=state):
+                self.assertFalse(transformations.player_is_playing(state))
+
     def test_the_skin_select_stays_outside_the_revision(self) -> None:
         """Which entity holds the skin is not layout.
 

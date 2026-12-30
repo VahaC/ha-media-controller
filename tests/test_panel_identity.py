@@ -45,6 +45,19 @@ class ProfileFromPanelIdTests(unittest.TestCase):
         profile = profiles.profile_from_panel_id("a0b7657c1234")
         self.assertIs(profile, profiles.ESP32_S3_PANEL)
 
+    def test_a_mac_address_never_guesses_the_43_inch_board(self) -> None:
+        # Nothing in an address separates the two, so the older board is the
+        # guess and the pairing form says what the choice decides.
+        self.assertIsNot(
+            profiles.profile_from_panel_id("a0b7657c1234"),
+            profiles.ESP32_S3_PANEL_43,
+        )
+        for path in TRANSLATION_FILES:
+            document = json.loads(path.read_text(encoding="utf-8"))
+            pair = document["config"]["step"]["pair"]
+            with self.subTest(file=path.name):
+                self.assertIn("firmware", pair["data_description"]["profile"])
+
     def test_the_prefix_is_matched_the_way_it_arrives(self) -> None:
         # The endpoint lowercases nothing before this is called, and the
         # tablet writes the prefix in lower case; an ID that reached Home

@@ -46,11 +46,17 @@ class PanelRegistration:
         state: PanelState,
         user_id: str,
         entry_id: str,
+        board: str,
     ) -> None:
         """Hold the state to update, the user allowed to, and the device."""
         self.state = state
         self.user_id = user_id
         self.entry_id = entry_id
+        # Which board's firmware this panel is given, from its profile. ""
+        # for a panel that is not updated from here. What the panel itself
+        # says it runs on is `state.status.board`, and it can only withhold
+        # an image, never choose one.
+        self.board = board
 
 
 def async_register_panel(
@@ -59,10 +65,11 @@ def async_register_panel(
     state: PanelState,
     user_id: str,
     entry_id: str,
+    board: str,
 ) -> None:
-    """Make a loaded panel reachable by the status endpoint."""
+    """Make a loaded panel reachable by the panel endpoints."""
     hass.data[DOMAIN][DATA_PANELS][panel_id] = PanelRegistration(
-        state, user_id, entry_id
+        state, user_id, entry_id, board
     )
 
 
