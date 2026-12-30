@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.components.music_assistant.helpers import (
+    get_music_assistant_client,
+)
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
@@ -93,23 +97,14 @@ class MusicAssistantAdapter:
 
     def _client(self) -> Any:
         """Return the loaded public MusicAssistantClient instance."""
-        entry = self.hass.config_entries.async_get_entry(
-            self.music_assistant_entry_id
-        )
-        if entry is None or entry.state is not ConfigEntryState.LOADED:
-            raise MusicAssistantUnavailable("Music Assistant is not loaded")
-
-        runtime_data = entry.runtime_data
-        client = getattr(runtime_data, "mass", runtime_data)
-        if (
-            client is None
-            or not hasattr(client, "music")
-            or not hasattr(client, "player_queues")
-        ):
-            raise MusicAssistantUnavailable(
-                "The loaded Music Assistant entry has no ready client"
+        try:
+            return get_music_assistant_client(
+                self.hass, self.music_assistant_entry_id
             )
-        return client
+        except ServiceValidationError as err:
+            raise MusicAssistantUnavailable(
+                "Music Assistant is not loaded"
+            ) from err
 
     async def async_get_playlists(
         self,

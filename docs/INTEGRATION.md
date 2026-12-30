@@ -572,12 +572,12 @@ supported. This icon reads on both themes, so they are not shipped.
 A manual installation replaces `custom_components/media_controller/` and
 restarts Home Assistant; the same cache note applies.
 
-### Deliberately not set
+### Minimum Home Assistant version
 
-`hacs.json` does not declare a minimum Home Assistant version. The integration
-itself works below 2026.3 â only the local brand images do not. Declaring
-`"homeassistant": "2026.3.0"` would block installation for those users over an
-icon.
+`hacs.json` declares 2025.12.0, the first version with the Music Assistant
+helper (`get_music_assistant_client`) that the integration gets its client
+from. The local brand images need 2026.3; below that the integration works
+without them.
 
 ## Updating
 
